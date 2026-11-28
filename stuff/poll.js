@@ -1,4 +1,4 @@
-import { config, repos, excludedRepos, officialRepos, tracked, pollMs, store, save } from './config.js'
+import { config, repos, excludedRepos, tracked, store, save } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
 import { images, quote, by } from './format.js'
@@ -14,7 +14,7 @@ const yellow = 0xe3b341
 const prTags = { officialPulls: 'Engine PR', unofficialPulls: 'Library-Fork PR' }
 
 function prKind() {
-  if (officialRepos.includes(ctx.repo.toLowerCase())) return 'officialPulls'
+  if (config.officialRepos.some(name => name.toLowerCase() === ctx.repo.toLowerCase())) return 'officialPulls'
   if (ctx.repoInfo.fork) return 'unofficialPulls'
 }
 
@@ -437,5 +437,5 @@ export async function loop() {
     console.log(`poll failed: ${err.message}`)
     if (ctx.backfilling) ctx.backfill = true
   }
-  setTimeout(loop, Math.max(pollMs, ctx.rateLimitedUntil - Date.now()))
+  setTimeout(loop, Math.max((config.pollSeconds || 30) * 1000, ctx.rateLimitedUntil - Date.now()))
 }

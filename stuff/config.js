@@ -5,20 +5,35 @@ if (fs.existsSync(envPath)) process.loadEnvFile(envPath)
 
 const statePath = new URL('../state.json', import.meta.url)
 const configPath = new URL('../config.json', import.meta.url)
+const tmpConfigPath = new URL('../config.json.tmp', import.meta.url)
 
 export const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
 config.channels ??= []
 config.routes ??= {}
 config.forums ??= {}
+config.repos ??= []
+config.excludedRepos ??= []
+config.officialRepos ??= []
+config.tracked ??= []
+config.allowedRoles ??= []
+config.noCommentGuilds ??= []
 
-export const repos = config.repos ?? []
-export const excludedRepos = config.excludedRepos ?? []
-export const officialRepos = (config.officialRepos ?? []).map(name => name.toLowerCase())
-export const tracked = config.tracked ?? []
-export const pollMs = (config.pollSeconds || 30) * 1000
+export let repos = config.repos
+export let excludedRepos = config.excludedRepos
+export let tracked = config.tracked
 export const dryRun = !!process.env.DRY_RUN
-export const allowedRoles = config.allowedRoles ?? []
-export const noCommentGuilds = config.noCommentGuilds ?? []
+export let allowedRoles = config.allowedRoles
+export let noCommentGuilds = config.noCommentGuilds
+
+// the panel swaps in new arrays, so the shortcuts above have to follow
+export function applyConfig(next) {
+  Object.assign(config, next)
+  repos = config.repos
+  excludedRepos = config.excludedRepos
+  tracked = config.tracked
+  allowedRoles = config.allowedRoles
+  noCommentGuilds = config.noCommentGuilds
+}
 
 const loaded = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { repos: {} }
 export const store = loaded.repos ? loaded : { repos: config.repo ? { [config.repo]: loaded } : {} }
@@ -27,8 +42,9 @@ export function save() {
   fs.writeFileSync(statePath, JSON.stringify(store, null, 2))
 }
 
-export function saveConfig() {
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2))
+export function saveConfig(data = config) {
+  fs.writeFileSync(tmpConfigPath, JSON.stringify(data, null, 2))
+  fs.renameSync(tmpConfigPath, configPath)
 }
 
 export function allChannels() {

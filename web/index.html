@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bot config</title>
+<link rel="stylesheet" href="stylesheet.css">
+</head>
+<body>
+<main>
+  <h1>Bot config</h1>
+  <p class="sub">Edits config.json. Saved changes apply to the bot right away.</p>
+
+  <form id="login">
+    <input type="password" id="password" placeholder="Panel password" autocomplete="current-password" required autofocus>
+    <button class="primary">Unlock</button>
+  </form>
+  <p id="loginMessage" class="bad"></p>
+
+  <div id="fields" class="card" hidden></div>
+  <div id="bar" class="bar" hidden>
+    <button id="save" class="primary">Save changes</button>
+    <span id="message"></span>
+  </div>
+</main>
+<script src="script.js"></script>
+</body>
+</html>

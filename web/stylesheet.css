@@ -1,0 +1,210 @@
+:root {
+  color-scheme: dark;
+  --bg: #0e1014;
+  --card: #161920;
+  --field: #0b0d11;
+  --line: #272c37;
+  --text: #e4e7ee;
+  --muted: #8a92a6;
+  --accent: #6d7cff;
+  --good: #46c47e;
+  --bad: #f06a6a;
+}
+
+* {
+  box-sizing: border-box
+}
+
+[hidden] {
+  display: none !important
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif
+}
+
+main {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 40px 20px 0
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  font-weight: 600
+}
+
+.sub {
+  margin: 0 0 24px;
+  color: var(--muted)
+}
+
+input[type=text],
+input[type=number],
+input[type=password] {
+  width: 100%;
+  padding: 8px 10px;
+  font: inherit;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(109 124 255 / .2)
+}
+
+input[type=checkbox] {
+  width: 18px;
+  height: 18px;
+  margin: 8px 0;
+  accent-color: var(--accent)
+}
+
+button {
+  font: inherit;
+  color: var(--text);
+  background: #222733;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 12px;
+  cursor: pointer
+}
+
+button:hover {
+  border-color: var(--muted)
+}
+
+.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600
+}
+
+.primary:hover {
+  border-color: #fff
+}
+
+#login {
+  display: flex;
+  gap: 8px;
+  max-width: 420px
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 18px 14px
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 14px;
+  padding: 7px 0
+}
+
+.key {
+  padding-top: 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere
+}
+
+details,
+.box {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 8px 0;
+  padding: 0 14px;
+  background: rgb(255 255 255 / .02)
+}
+
+details[open] {
+  padding-bottom: 8px
+}
+
+summary {
+  padding: 10px 0;
+  cursor: pointer;
+  font-weight: 600
+}
+
+.box {
+  margin: 0;
+  padding: 4px 14px
+}
+
+.list {
+  display: grid;
+  gap: 6px
+}
+
+.item {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start
+}
+
+.item> :first-child {
+  flex: 1;
+  min-width: 0
+}
+
+.remove {
+  padding: 7px 11px;
+  color: var(--muted)
+}
+
+.remove:hover {
+  color: var(--bad);
+  border-color: var(--bad)
+}
+
+.add {
+  justify-self: start;
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed
+}
+
+.add:hover {
+  color: var(--text)
+}
+
+.bar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 0 24px;
+  background: linear-gradient(transparent, var(--bg) 35%)
+}
+
+.good {
+  color: var(--good)
+}
+
+.bad {
+  color: var(--bad)
+}
+
+@media (max-width: 560px) {
+  .row {
+    grid-template-columns: 1fr;
+    gap: 4px
+  }
+
+  .key {
+    padding-top: 0
+  }
+}

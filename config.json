@@ -126,5 +126,9 @@
         "status:planned": "1573462699453452308"
       }
     }
+  },
+  "bugSync": {
+    "publicForum": "",
+    "devForum": ""
   }
 }

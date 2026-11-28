@@ -4,6 +4,7 @@ import { ctx } from './ctx.js'
 import { gh } from './github.js'
 import { watched } from './poll.js'
 import { systemInfo } from './system.js'
+import { settingsHandlers } from './settings.js'
 
 const kinds = {
   commits: 'Commits',
@@ -81,7 +82,7 @@ function feed(interaction) {
 }
 
 export async function handleCommand(interaction) {
-  if (!interaction.isChatInputCommand() || !['feed', 'setup', 'systeminfo'].includes(interaction.commandName)) return
+  if (!interaction.isChatInputCommand() || !(['feed', 'setup', 'systeminfo'].includes(interaction.commandName) || settingsHandlers[interaction.commandName])) return
   if (!interaction.inCachedGuild() || !interaction.member.roles.cache.hasAny(...allowedRoles)) {
     return interaction.reply({ content: "You're not allowed to use this command.", flags: MessageFlags.Ephemeral })
   }
@@ -96,7 +97,13 @@ export async function handleCommand(interaction) {
     }
   }
 
-  const content = feed(interaction)
+  const settings = settingsHandlers[interaction.commandName]
+  let content
+  try {
+    content = settings ? await settings(interaction) : feed(interaction)
+  } catch (err) {
+    content = `${interaction.commandName} failed: ${err.message}`
+  }
   saveConfig()
   await interaction.reply({ content, flags: MessageFlags.Ephemeral })
 }
