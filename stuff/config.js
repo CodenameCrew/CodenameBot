@@ -10,6 +10,7 @@ const tmpConfigPath = new URL('../config.json.tmp', import.meta.url)
 export const config = JSON.parse(fs.readFileSync(configPath, 'utf8'))
 config.channels ??= []
 config.routes ??= {}
+config.commitChannels ??= {}
 config.forums ??= {}
 config.repos ??= []
 config.excludedRepos ??= []
@@ -47,6 +48,10 @@ export function saveConfig(data = config) {
   fs.renameSync(tmpConfigPath, configPath)
 }
 
+export function commitChannel(repo) {
+  return Object.entries(config.commitChannels).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1]
+}
+
 export function allChannels() {
-  return [...new Set([...Object.values(config.routes).flat(), ...config.channels])]
+  return [...new Set([...Object.values(config.routes).flat(), ...Object.values(config.commitChannels), ...config.channels])]
 }

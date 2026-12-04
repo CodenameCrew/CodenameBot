@@ -1,7 +1,7 @@
 import { config, repos, excludedRepos, tracked, store, save } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
-import { images, quote, by } from './format.js'
+import { images, quote, by, commitLine } from './format.js'
 import { post, update, notify, buildCard } from './messages.js'
 import { openThread, postInThread, closeThread, syncTags } from './forums.js'
 
@@ -223,12 +223,7 @@ async function pollRepo() {
       avatar: latest.author?.avatar_url ?? repoInfo.owner.avatar_url,
       link: latest.html_url,
       header: `*${pusher} pushed*\n## \`${repoName}/${name}\`\n**[${count} new commit${count === 1 ? '' : 's'}](${url})**`,
-      blocks: commits.slice(-5).map(c => {
-        const [title, ...rest] = c.commit.message.split('\n')
-        const who = c.author ? `[${c.author.login}](${c.author.html_url})` : c.commit.author.name
-        const when = Math.floor(new Date(c.commit.author.date) / 1000)
-        return `[\`${c.sha.slice(0, 7)}\`](${c.html_url}) ${title.slice(0, 100)}${quote(rest.join('\n'))}\n-# *${who} committed <t:${when}:R>*`
-      })
+      blocks: commits.slice(-5).map(commitLine)
     })
     state.branches[name] = sha
     save()

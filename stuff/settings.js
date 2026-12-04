@@ -184,7 +184,7 @@ function forum(interaction) {
   }
   const channel = interaction.options.getChannel('channel')
   config.forums[type] = { channel: channel.id, tags: Object.fromEntries(forumDefaults[type].map(name => [name, ''])), labels: {} }
-  return `${type} threads will be made in ${channel}. Run \`/setup\` so the tags get created.`
+  return `${type} threads will be made in ${channel}. Run \`/setup forums\` so the tags get created.`
 }
 
 export const settingsHandlers = Object.fromEntries([

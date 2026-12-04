@@ -2,6 +2,8 @@ import { SlashCommandBuilder, ChannelType, PermissionFlagsBits, MessageFlags } f
 import { config, allowedRoles, allChannels, saveConfig } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
+import { commitLine } from './format.js'
+import { baseCard } from './messages.js'
 import { watched } from './poll.js'
 import { systemInfo } from './system.js'
 import { settingsHandlers } from './settings.js'
@@ -17,9 +19,67 @@ const channelOption = option => option.setName('channel').setDescription('Defaul
 const typeOption = option => option.setName('type').setDescription('Only this kind of update, defaults to everything not sent elsewhere').addChoices(...Object.entries(kinds).map(([value, name]) => ({ name, value })))
 export const feedCommand = new SlashCommandBuilder().setName('feed').setDescription('Choose where GitHub updates are posted').addSubcommand(sub => sub.setName('add').setDescription('Post GitHub updates in a channel').addChannelOption(channelOption).addStringOption(typeOption)).addSubcommand(sub => sub.setName('remove').setDescription('Stop posting GitHub updates in a channel').addChannelOption(channelOption).addStringOption(typeOption)).addSubcommand(sub => sub.setName('list').setDescription('Show the channels that get GitHub updates'))
 export const systemInfoCommand = new SlashCommandBuilder().setName('systeminfo').setDescription('Show the host, its location and current usage')
-export const setupCommand = new SlashCommandBuilder().setName('setup').setDescription('Create forum tags for GitHub labels and threads for open pull requests')
+export const setupCommand = new SlashCommandBuilder().setName('setup').setDescription('Set up the thread forums and repo commit channels').addSubcommand(sub => sub.setName('forums').setDescription('Create forum tags for GitHub labels and threads for open pull requests')).addSubcommand(sub => sub.setName('commits').setDescription('Post older commits in each repo\'s commit channel').addIntegerOption(o => o.setName('months').setDescription('How far back to go, defaults to 6').setMinValue(1).setMaxValue(120)))
 
-async function setup() {
+const postingHistory = new Set()
+
+function setup(interaction) {
+  return interaction.options.getSubcommand() === 'commits' ? setupCommits(interaction) : setupForums()
+}
+
+async function setupCommits(interaction) {
+  const months = interaction.options.getInteger('months') ?? 6
+  const since = new Date()
+  since.setMonth(since.getMonth() - months)
+
+  const lines = []
+  for (const [repo, channelId] of Object.entries(config.commitChannels)) {
+    if (postingHistory.has(repo)) {
+      lines.push(`- **${repo}**: still posting from last time, wait for it to finish`)
+      continue
+    }
+    try {
+      const channel = await ctx.client.channels.fetch(channelId)
+      if (!channel.isTextBased()) throw new Error(`${channel} isn't a text channel`)
+      const info = await gh(`/repos/${repo}`)
+      const commits = []
+      for (let page = 1; ; page++) {
+        const batch = await gh(`/repos/${repo}/commits?sha=${encodeURIComponent(info.default_branch)}&since=${since.toISOString()}&per_page=100&page=${page}`)
+        commits.push(...batch)
+        if (batch.length < 100) break
+      }
+      commits.reverse()
+      postingHistory.add(repo)
+      postHistory(channel, info, commits).finally(() => postingHistory.delete(repo))
+      lines.push(`- **${info.name}**: ${commits.length} commit(s) going to ${channel}`)
+    } catch (err) {
+      lines.push(`- **${repo}**: failed, ${err.message}`)
+    }
+  }
+  if (!lines.length) return 'No commit channels in config.json.'
+  return `Posting commits from the last ${months} month(s), oldest first. It runs in the background and can take a while.\n${lines.join('\n')}`
+}
+
+async function postHistory(channel, info, commits) {
+  try {
+    for (let i = 0; i < commits.length; i += 5) {
+      const chunk = commits.slice(i, i + 5)
+      const latest = chunk.at(-1)
+      const who = [...new Set(chunk.map(c => c.author?.login ?? c.commit.author.name))].join(', ')
+      const card = baseCard({
+        avatar: latest.author?.avatar_url ?? info.owner.avatar_url,
+        header: `*${who} committed*\n## \`${info.name}/${info.default_branch}\`\n**${chunk.length} commit${chunk.length === 1 ? '' : 's'}**`,
+        blocks: chunk.map(commitLine)
+      })
+      await channel.send({ components: [card], flags: MessageFlags.IsComponentsV2 })
+    }
+    console.log(`posted ${commits.length} older commit(s) from ${info.full_name}`)
+  } catch (err) {
+    console.log(`commit history failed for ${info.full_name}: ${err.message}`)
+  }
+}
+
+async function setupForums() {
   const labels = new Map()
   for (const name of await watched()) {
     try {
@@ -71,10 +131,14 @@ function feed(interaction) {
     for (const key of kind ? [kind] : Object.keys(config.routes)) {
       config.routes[key] = (config.routes[key] ?? []).filter(id => id !== channel.id)
     }
+    if (!kind || kind === 'commits') {
+      for (const [repo, id] of Object.entries(config.commitChannels)) if (id === channel.id) delete config.commitChannels[repo]
+    }
     return `Stopped posting ${what} in ${channel}.`
   }
   const lines = allChannels().map(id => {
     const types = Object.keys(kinds).filter(key => config.routes[key]?.includes(id)).map(key => kinds[key])
+    for (const [repo, channel] of Object.entries(config.commitChannels)) if (channel === id) types.push(`Commits from ${repo}`)
     if (config.channels.includes(id)) types.push('Everything else')
     return `- <#${id}>: ${types.join(', ')}`
   })
@@ -91,7 +155,7 @@ export async function handleCommand(interaction) {
   if (slow) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral })
     try {
-      return await interaction.editReply(await slow())
+      return await interaction.editReply(await slow(interaction))
     } catch (err) {
       return interaction.editReply(`${interaction.commandName} failed: ${err.message}`)
     }

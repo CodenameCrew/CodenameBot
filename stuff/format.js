@@ -14,6 +14,13 @@ export function quote(text) {
   return body ? '\n' + body.split('\n').map(line => `> ${line}`).join('\n') : ''
 }
 
+export function commitLine(c) {
+  const [title, ...rest] = c.commit.message.split('\n')
+  const who = c.author ? `[${c.author.login}](${c.author.html_url})` : c.commit.author.name
+  const when = Math.floor(new Date(c.commit.author.date) / 1000)
+  return `[\`${c.sha.slice(0, 7)}\`](${c.html_url}) ${title.slice(0, 100)}${quote(rest.join('\n'))}\n-# *${who} committed <t:${when}:R>*`
+}
+
 export function by(user, verb, time) {
   return `[${user.login}](https://github.com/${user.login}) ${verb} <t:${Math.floor(new Date(time) / 1000)}:R>`
 }

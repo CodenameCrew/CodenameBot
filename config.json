@@ -46,6 +46,10 @@
       "1303436034561937418"
     ]
   },
+  "commitChannels": {
+    "CodenameCrew/CodenameEngine": "1572261347431948440",
+    "CodenameCrew/V-Slice-Modpack": "1572261649983733800"
+  },
   "forums": {
     "Engine PR": {
       "channel": "1572598131982598366",

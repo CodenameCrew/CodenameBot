@@ -1,5 +1,5 @@
 import {MessageFlags, ButtonBuilder, ButtonStyle,ContainerBuilder, SectionBuilder, TextDisplayBuilder, ThumbnailBuilder, SeparatorBuilder} from 'discord.js'
-import { config, tracked, dryRun, noCommentGuilds, allChannels, save } from './config.js'
+import { config, tracked, dryRun, noCommentGuilds, allChannels, commitChannel, save } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
 import { images, gallery, quote } from './format.js'
@@ -10,7 +10,8 @@ async function send(payload, kind) {
     console.log(JSON.stringify(payload, null, 2))
     return ids
   }
-  const routed = config.routes[kind] ?? []
+  const routed = [...(config.routes[kind] ?? [])]
+  if (kind === 'commits' && commitChannel(ctx.repo)) routed.push(commitChannel(ctx.repo))
   const guilds = []
   for (const channelId of new Set([...routed, ...config.channels])) {
     try {
@@ -25,14 +26,19 @@ async function send(payload, kind) {
   return ids
 }
 
-async function render(entry) {
-  const { base } = entry
+export function baseCard(base) {
   const container = new ContainerBuilder()
   if (base.color) container.setAccentColor(base.color)
   container.addSectionComponents(new SectionBuilder().addTextDisplayComponents(new TextDisplayBuilder().setContent(base.header)).setThumbnailAccessory(new ThumbnailBuilder().setURL(base.avatar)))
   container.addSeparatorComponents(new SeparatorBuilder())
   for (const block of base.blocks) container.addTextDisplayComponents(new TextDisplayBuilder().setContent(block))
   if (base.images?.length) container.addMediaGalleryComponents(gallery(base.images))
+  return container
+}
+
+async function render(entry) {
+  const { base } = entry
+  const container = baseCard(base)
 
   entry.finished = true
   if (entry.prState) return { components: [container], flags: MessageFlags.IsComponentsV2 }
