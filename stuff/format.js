@@ -21,6 +21,16 @@ export function commitLine(c) {
   return `[\`${c.sha.slice(0, 7)}\`](${c.html_url}) ${title.slice(0, 100)}${quote(rest.join('\n'))}\n-# *${who} committed <t:${when}:R>*`
 }
 
+export function reviewNote(c) {
+  const line = c.line ?? c.original_line
+  const start = c.start_line ?? c.original_start_line ?? line
+  const replaced = c.diff_hunk.split('\n').slice(-(line - start + 1 || 1)).map(text => `- ${text.slice(1)}`)
+  let body = c.body.replace(/\r\n/g, '\n').replace(/```suggestion\n([\s\S]*?)```/g, (_, added) => ['```diff', ...replaced, ...added.replace(/\n$/, '').split('\n').map(text => `+ ${text}`), '```'].join('\n'))
+  if (body.length > 400) body = body.slice(0, 400) + '…'
+  if ((body.match(/```/g) ?? []).length % 2) body += '\n```'
+  return `**\`${c.path}\`**${line ? ` line ${line}` : ''}\n${body}`
+}
+
 export function by(user, verb, time) {
   return `[${user.login}](https://github.com/${user.login}) ${verb} <t:${Math.floor(new Date(time) / 1000)}:R>`
 }

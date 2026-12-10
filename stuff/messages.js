@@ -90,13 +90,14 @@ export async function update(key) {
   entry.rendered = json
 }
 
-export function buildCard({ user, action, heading = ctx.repoName, title, url, body, footer, color, emoji }) {
+export function buildCard({ user, action, heading = ctx.repoName, title, url, body, footer, color, emoji, notes = [] }) {
   const container = new ContainerBuilder()
   if (color) container.setAccentColor(color)
   container.addSectionComponents(new SectionBuilder().addTextDisplayComponents(new TextDisplayBuilder().setContent(`${user ? `*${[user.login, action].filter(Boolean).join(' ')}*\n` : ''}## \`${heading}\`\n${emoji ? emoji + ' ' : ''}**[${title}](${url})**`)).setThumbnailAccessory(new ThumbnailBuilder().setURL(user?.avatar_url ?? ctx.repoInfo.owner.avatar_url)))
   if (footer) {
     container.addSeparatorComponents(new SeparatorBuilder())
-    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`${quote(body)}\n-# *${footer}*`.trim()))
+    const text = `${quote(body)}${notes.map(note => `\n${note}`).join('')}`.slice(0, 3500)
+    container.addTextDisplayComponents(new TextDisplayBuilder().setContent(`${text}\n-# *${footer}*`.trim()))
     if (images(body).length) container.addMediaGalleryComponents(gallery(images(body)))
   }
   return { components: [container], flags: MessageFlags.IsComponentsV2 }

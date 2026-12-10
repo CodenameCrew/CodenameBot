@@ -1,7 +1,7 @@
 import { config, repos, excludedRepos, tracked, store, save } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
-import { images, quote, by, commitLine } from './format.js'
+import { images, quote, by, commitLine, reviewNote } from './format.js'
 import { post, update, notify, buildCard } from './messages.js'
 import { openThread, postInThread, closeThread, syncTags } from './forums.js'
 
@@ -28,6 +28,34 @@ function prBase(pr) {
     header: `*${pr.user.login} opened a pull request*\n## \`${ctx.repoName}/${pr.base.ref}\`\n**[Pull request #${pr.number}](${pr.html_url})**${status}`,
     blocks: [`**[${pr.title}](${pr.html_url})**${quote(pr.body)}\n-# *${by(pr.user, 'opened', pr.created_at)}*`]
   }
+}
+
+async function postReview(number, reviewId, reviewComments, titles) {
+  if (ctx.state.reviews.includes(reviewId)) return
+  let review
+  try {
+    review = await gh(`/repos/${ctx.repo}/pulls/${number}/reviews/${reviewId}`)
+  } catch (err) {
+    if (!err.message.includes(' 404 ')) throw err
+  }
+  ctx.state.reviews.push(reviewId)
+  const comments = reviewComments.filter(c => c.pull_request_review_id === reviewId).reverse()
+  const quiet = review?.state === 'COMMENTED' && !review.body
+  if (!review || (quiet && !comments.length)) return
+
+  const verb = quiet ? 'commented' : { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes' }[review.state] ?? 'reviewed'
+  const info = {
+    user: review.user,
+    action: verb,
+    title: quiet ? `New review comment${comments.length === 1 ? '' : 's'} on pull request #${number}: ${titles[number] ?? ''}` : `Pull request #${number} ${verb}: ${titles[number] ?? ''}`,
+    url: review.html_url,
+    body: review.body,
+    notes: [...comments.slice(0, 5).map(reviewNote), ...(comments.length > 5 ? [`-# and ${comments.length - 5} more comment(s)`] : [])],
+    footer: by(review.user, verb, review.submitted_at),
+    color: review.state === 'APPROVED' ? green : review.state === 'CHANGES_REQUESTED' ? red : null
+  }
+  await notify({ ...info, kind: quiet ? 'comments' : prKind() })
+  await postInThread(`pr-${number}`, buildCard(info))
 }
 
 function openPrThread(key, pr) {
@@ -136,7 +164,8 @@ async function pollRepo() {
       prs: Object.fromEntries(pulls.map(pr => [pr.number, pr.merged_at ? 'merged' : pr.state])),
       issues: Object.fromEntries(issues.map(issue => [issue.number, issue.state])),
       lastCommentId: Math.max(0, ...comments.map(c => c.id)),
-      lastReviewCommentId: Math.max(0, ...reviewComments.map(c => c.id)),
+      reviewComments: reviewComments.map(c => c.id),
+      reviews: [],
       lastReleaseId: Math.max(0, ...releases.map(r => r.id)),
       runs: runs.filter(run => run.status === 'completed').map(run => `${run.id}-${run.run_attempt}`),
       events: events.map(e => e.id),
@@ -149,6 +178,9 @@ async function pollRepo() {
   }
 
   state.threads ??= {}
+  state.reviewComments ??= reviewComments.filter(c => c.id <= (state.lastReviewCommentId ?? Infinity)).map(c => c.id)
+  state.reviews ??= []
+  delete state.lastReviewCommentId
   const closing = []
 
   for (const [kind, now, before, path] of [['Branch', heads, state.branches, 'tree'], ['Tag', tagShas, state.tags, 'releases/tag']]) {
@@ -318,21 +350,12 @@ async function pollRepo() {
     save()
   }
 
-  for (const comment of reviewComments.filter(c => c.id > state.lastReviewCommentId).reverse()) {
-    const number = comment.pull_request_url.split('/').pop()
-    const info = {
-      user: comment.user,
-      action: 'commented',
-      title: `New review comment on pull request #${number}: ${titles[number] ?? ''}`,
-      url: comment.html_url,
-      body: comment.body,
-      footer: by(comment.user, `commented on \`${comment.path}\``, comment.created_at)
-    }
-    await notify({ ...info, kind: 'comments' })
-    await postInThread(`pr-${number}`, buildCard(info))
-    state.lastReviewCommentId = comment.id
+  for (const comment of reviewComments.filter(c => !state.reviewComments.includes(c.id)).reverse()) {
+    await postReview(comment.pull_request_url.split('/').pop(), comment.pull_request_review_id, reviewComments, titles)
+    state.reviewComments.push(comment.id)
     save()
   }
+  state.reviewComments = state.reviewComments.slice(-500)
 
   for (const release of releases.filter(r => r.id > state.lastReleaseId && !r.draft).reverse()) {
     await notify({
@@ -371,21 +394,9 @@ async function pollRepo() {
     if (state.events.includes(event.id)) continue
     const { actor, payload } = event
     let card
-    let threadKey
     if (new Date(event.created_at) < since) card = null
-    else if (event.type === 'PullRequestReviewEvent' && (payload.review.state !== 'commented' || payload.review.body)) {
-      const number = payload.pull_request.number
-      threadKey = `pr-${number}`
-      const verb = { approved: 'approved', changes_requested: 'requested changes' }[payload.review.state] ?? 'reviewed'
-      card = {
-        action: verb,
-        title: `Pull request #${number} ${verb}: ${titles[number] ?? ''}`,
-        url: payload.review.html_url,
-        body: payload.review.body,
-        footer: by(actor, verb, payload.review.submitted_at),
-        color: payload.review.state === 'approved' ? green : payload.review.state === 'changes_requested' ? red : null,
-        kind: prKind()
-      }
+    else if (event.type === 'PullRequestReviewEvent') {
+      if (payload.action === 'created') await postReview(payload.pull_request.number, payload.review.id, reviewComments, titles)
     } else if (event.type === 'CommitCommentEvent') {
       card = {
         action: 'commented',
@@ -406,14 +417,12 @@ async function pollRepo() {
     } else if (event.type === 'PublicEvent') {
       card = { action: 'made the repo public', title: 'Repository made public', url: repoUrl, footer: by(actor, 'made it public', event.created_at) }
     }
-    if (card) {
-      await notify({ user: actor, ...card })
-      if (threadKey) await postInThread(threadKey, buildCard({ user: actor, ...card }))
-    }
+    if (card) await notify({ user: actor, ...card })
     state.events.push(event.id)
     save()
   }
   state.events = state.events.slice(-500)
+  state.reviews = state.reviews.slice(-500)
 
   for (const close of closing) await close()
 

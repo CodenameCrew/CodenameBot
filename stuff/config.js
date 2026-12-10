@@ -49,7 +49,8 @@ export function saveConfig(data = config) {
 }
 
 export function commitChannel(repo) {
-  return Object.entries(config.commitChannels).find(([name]) => name.toLowerCase() === repo.toLowerCase())?.[1]
+  const find = name => Object.entries(config.commitChannels).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1]
+  return find(repo) ?? find(repo.split('/')[0])
 }
 
 export function allChannels() {

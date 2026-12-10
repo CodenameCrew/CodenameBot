@@ -1,5 +1,5 @@
 import { SlashCommandBuilder, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js'
-import { config, allowedRoles, allChannels, saveConfig } from './config.js'
+import { config, allowedRoles, allChannels, commitChannel, saveConfig } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
 import { commitLine } from './format.js'
@@ -32,50 +32,63 @@ async function setupCommits(interaction) {
   const since = new Date()
   since.setMonth(since.getMonth() - months)
 
+  const targets = {}
+  for (const repo of await watched()) {
+    const channelId = commitChannel(repo)
+    if (channelId) (targets[channelId] ??= []).push(repo)
+  }
+
   const lines = []
-  for (const [repo, channelId] of Object.entries(config.commitChannels)) {
-    if (postingHistory.has(repo)) {
-      lines.push(`- **${repo}**: still posting from last time, wait for it to finish`)
+  for (const [channelId, repos] of Object.entries(targets)) {
+    if (postingHistory.has(channelId)) {
+      lines.push(`- <#${channelId}>: still posting from last time, wait for it to finish`)
       continue
     }
     try {
       const channel = await ctx.client.channels.fetch(channelId)
       if (!channel.isTextBased()) throw new Error(`${channel} isn't a text channel`)
-      const info = await gh(`/repos/${repo}`)
-      const commits = []
-      for (let page = 1; ; page++) {
-        const batch = await gh(`/repos/${repo}/commits?sha=${encodeURIComponent(info.default_branch)}&since=${since.toISOString()}&per_page=100&page=${page}`)
-        commits.push(...batch)
-        if (batch.length < 100) break
+      const history = []
+      for (const repo of repos) {
+        const info = await gh(`/repos/${repo}`)
+        if (new Date(info.pushed_at) < since) continue
+        const commits = []
+        for (let page = 1; ; page++) {
+          const batch = await gh(`/repos/${repo}/commits?sha=${encodeURIComponent(info.default_branch)}&since=${since.toISOString()}&per_page=100&page=${page}`)
+          commits.push(...batch)
+          if (batch.length < 100) break
+        }
+        if (commits.length) history.push({ info, commits: commits.reverse() })
       }
-      commits.reverse()
-      postingHistory.add(repo)
-      postHistory(channel, info, commits).finally(() => postingHistory.delete(repo))
-      lines.push(`- **${info.name}**: ${commits.length} commit(s) going to ${channel}`)
+      const count = history.reduce((sum, { commits }) => sum + commits.length, 0)
+      postingHistory.add(channelId)
+      postHistory(channel, history).finally(() => postingHistory.delete(channelId))
+      lines.push(`- ${channel}: ${count} commit(s) from ${history.map(({ info }) => info.name).join(', ') || 'nothing'}`)
     } catch (err) {
-      lines.push(`- **${repo}**: failed, ${err.message}`)
+      lines.push(`- <#${channelId}>: failed, ${err.message}`)
     }
   }
-  if (!lines.length) return 'No commit channels in config.json.'
-  return `Posting commits from the last ${months} month(s), oldest first. It runs in the background and can take a while.\n${lines.join('\n')}`
+  if (!lines.length) return 'None of the watched repos have a commit channel in config.json.'
+  return `Posting commits from the last ${months} month(s), oldest first. It runs in the background and can take a while.\n${lines.join('\n')}`.slice(0, 2000)
 }
 
-async function postHistory(channel, info, commits) {
-  try {
-    for (let i = 0; i < commits.length; i += 5) {
-      const chunk = commits.slice(i, i + 5)
-      const latest = chunk.at(-1)
-      const who = [...new Set(chunk.map(c => c.author?.login ?? c.commit.author.name))].join(', ')
-      const card = baseCard({
-        avatar: latest.author?.avatar_url ?? info.owner.avatar_url,
-        header: `*${who} committed*\n## \`${info.name}/${info.default_branch}\`\n**${chunk.length} commit${chunk.length === 1 ? '' : 's'}**`,
-        blocks: chunk.map(commitLine)
-      })
-      await channel.send({ components: [card], flags: MessageFlags.IsComponentsV2 })
+async function postHistory(channel, history) {
+  for (const { info, commits } of history) {
+    try {
+      for (let i = 0; i < commits.length; i += 5) {
+        const chunk = commits.slice(i, i + 5)
+        const latest = chunk.at(-1)
+        const who = [...new Set(chunk.map(c => c.author?.login ?? c.commit.author.name))].join(', ')
+        const card = baseCard({
+          avatar: latest.author?.avatar_url ?? info.owner.avatar_url,
+          header: `*${who} committed*\n## \`${info.name}/${info.default_branch}\`\n**${chunk.length} commit${chunk.length === 1 ? '' : 's'}**`,
+          blocks: chunk.map(commitLine)
+        })
+        await channel.send({ components: [card], flags: MessageFlags.IsComponentsV2 })
+      }
+      console.log(`posted ${commits.length} older commit(s) from ${info.full_name}`)
+    } catch (err) {
+      console.log(`commit history failed for ${info.full_name}: ${err.message}`)
     }
-    console.log(`posted ${commits.length} older commit(s) from ${info.full_name}`)
-  } catch (err) {
-    console.log(`commit history failed for ${info.full_name}: ${err.message}`)
   }
 }
 
