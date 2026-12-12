@@ -1,5 +1,5 @@
-import { SlashCommandBuilder, ChannelType, PermissionFlagsBits, MessageFlags } from 'discord.js'
-import { config, allowedRoles, allChannels, commitChannel, saveConfig } from './config.js'
+import { SlashCommandBuilder, ChannelType, PermissionFlagsBits, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js'
+import { config, allowedRoles, allChannels, commitChannel, saveConfig, panelUrl, inviteUrl } from './config.js'
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
 import { commitLine } from './format.js'
@@ -7,6 +7,7 @@ import { baseCard } from './messages.js'
 import { watched } from './poll.js'
 import { systemInfo } from './system.js'
 import { settingsHandlers } from './settings.js'
+import { owners, licensed, licenseStatus, license } from './licenses.js'
 
 const kinds = {
   commits: 'Commits',
@@ -19,6 +20,7 @@ const channelOption = option => option.setName('channel').setDescription('Defaul
 const typeOption = option => option.setName('type').setDescription('Only this kind of update, defaults to everything not sent elsewhere').addChoices(...Object.entries(kinds).map(([value, name]) => ({ name, value })))
 export const feedCommand = new SlashCommandBuilder().setName('feed').setDescription('Choose where GitHub updates are posted').addSubcommand(sub => sub.setName('add').setDescription('Post GitHub updates in a channel').addChannelOption(channelOption).addStringOption(typeOption)).addSubcommand(sub => sub.setName('remove').setDescription('Stop posting GitHub updates in a channel').addChannelOption(channelOption).addStringOption(typeOption)).addSubcommand(sub => sub.setName('list').setDescription('Show the channels that get GitHub updates'))
 export const systemInfoCommand = new SlashCommandBuilder().setName('systeminfo').setDescription('Show the host, its location and current usage')
+export const inviteCommand = new SlashCommandBuilder().setName('invite').setDescription('Get a link to add the bot to your server')
 export const setupCommand = new SlashCommandBuilder().setName('setup').setDescription('Set up the thread forums and repo commit channels').addSubcommand(sub => sub.setName('forums').setDescription('Create forum tags for GitHub labels and threads for open pull requests')).addSubcommand(sub => sub.setName('commits').setDescription('Post older commits in each repo\'s commit channel').addIntegerOption(o => o.setName('months').setDescription('How far back to go, defaults to 6').setMinValue(1).setMaxValue(120)))
 
 const postingHistory = new Set()
@@ -128,7 +130,7 @@ async function setupForums() {
   return `Found ${labels.size} label(s).\n${lines.join('\n') || 'No forums in config.json.'}\nThreads for open pull requests are created on the next poll.`
 }
 
-function feed(interaction) {
+function feed(interaction, staff) {
   const sub = interaction.options.getSubcommand()
   const channel = interaction.options.getChannel('channel') ?? interaction.channel
   const kind = interaction.options.getString('type')
@@ -149,7 +151,7 @@ function feed(interaction) {
     }
     return `Stopped posting ${what} in ${channel}.`
   }
-  const lines = allChannels().map(id => {
+  const lines = allChannels().filter(id => staff || interaction.guild.channels.cache.has(id)).map(id => {
     const types = Object.keys(kinds).filter(key => config.routes[key]?.includes(id)).map(key => kinds[key])
     for (const [repo, channel] of Object.entries(config.commitChannels)) if (channel === id) types.push(`Commits from ${repo}`)
     if (config.channels.includes(id)) types.push('Everything else')
@@ -158,10 +160,28 @@ function feed(interaction) {
   return lines.length ? `GitHub updates are posted in:\n${lines.join('\n')}` : 'No channels set, use `/feed add`.'
 }
 
+function invite(interaction) {
+  const url = inviteUrl(interaction.client.application.id)
+  return {
+    content: 'Add the bot to your server, then get a license key from the bot owners and run `/license redeem` there. After that, pick your channels with `/feed` or on the panel.',
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Add to server').setURL(url),
+      new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open the panel').setURL(panelUrl)
+    )]
+  }
+}
+
 export async function handleCommand(interaction) {
-  if (!interaction.isChatInputCommand() || !(['feed', 'setup', 'systeminfo'].includes(interaction.commandName) || settingsHandlers[interaction.commandName])) return
-  if (!interaction.inCachedGuild() || !interaction.member.roles.cache.hasAny(...allowedRoles)) {
+  if (!interaction.isChatInputCommand() || !(['feed', 'setup', 'systeminfo', 'license', 'invite'].includes(interaction.commandName) || settingsHandlers[interaction.commandName])) return
+  if (interaction.commandName === 'invite') return interaction.reply(invite(interaction))
+  const owner = owners.includes(interaction.user.id)
+  const staff = owner || (interaction.inCachedGuild() && interaction.member.roles.cache.hasAny(...allowedRoles))
+  const serverAdmin = interaction.commandName === 'feed' && interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild)
+  if (!interaction.inCachedGuild() || !(staff || serverAdmin || interaction.commandName === 'license')) {
     return interaction.reply({ content: "You're not allowed to use this command.", flags: MessageFlags.Ephemeral })
+  }
+  if (interaction.commandName !== 'license' && !owner && !licensed(interaction.guildId)) {
+    return interaction.reply({ content: licenseStatus(interaction.guildId), flags: MessageFlags.Ephemeral })
   }
 
   const slow = { setup, systeminfo: systemInfo }[interaction.commandName]
@@ -177,7 +197,7 @@ export async function handleCommand(interaction) {
   const settings = settingsHandlers[interaction.commandName]
   let content
   try {
-    content = settings ? await settings(interaction) : feed(interaction)
+    content = settings ? await settings(interaction) : interaction.commandName === 'license' ? license(interaction) : feed(interaction, staff)
   } catch (err) {
     content = `${interaction.commandName} failed: ${err.message}`
   }

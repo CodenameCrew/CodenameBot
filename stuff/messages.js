@@ -3,6 +3,7 @@ import { config, tracked, dryRun, noCommentGuilds, allChannels, commitChannel, s
 import { ctx } from './ctx.js'
 import { gh } from './github.js'
 import { images, gallery, quote } from './format.js'
+import { licensed } from './licenses.js'
 
 async function send(payload, kind) {
   const ids = {}
@@ -16,6 +17,7 @@ async function send(payload, kind) {
   for (const channelId of new Set([...routed, ...config.channels])) {
     try {
       const channel = await ctx.client.channels.fetch(channelId)
+      if (!licensed(channel.guildId)) continue
       if (routed.includes(channelId)) guilds.push(channel.guildId)
       else if (guilds.includes(channel.guildId) || (kind === 'comments' && noCommentGuilds.includes(channel.guildId))) continue
       ids[channelId] = (await channel.send(payload)).id

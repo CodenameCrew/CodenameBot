@@ -3,20 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bot config</title>
+<title>Bot panel - Codename Engine</title>
+<meta name="theme-color" content="#b265bd">
+<link rel="icon" href="img/favicon.ico" sizes="any">
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="stylesheet.css">
 </head>
 <body>
-<main>
-  <h1>Bot config</h1>
-  <p class="sub">Edits config.json. Saved changes apply to the bot right away.</p>
+<div class="header">
+  <header>
+    <a href="/">
+      <img src="img/logo-banner.png" alt="Codename" class="desktop">
+      <img src="img/logo-banner-mini.png" alt="Codename" class="mobile">
+    </a>
+    <h2 class="header-title">Bot panel</h2>
+    <button id="logout" type="button" hidden>Log out</button>
+  </header>
+</div>
 
-  <form id="login">
-    <input type="password" id="password" placeholder="Panel password" autocomplete="current-password" required autofocus>
-    <button class="primary">Unlock</button>
-  </form>
+<main>
+  <img id="hero" src="img/codename-animated.webp" alt="Codename Engine">
+  <p class="sub" id="who">Log in with Discord to set up the bot in servers you manage.</p>
+
+  <div id="login">
+    <a class="button primary" href="/auth/login"><img src="img/discord.svg" alt=""> Log in with Discord</a>
+    <form id="passwordLogin">
+      <input type="password" id="password" placeholder="Panel password" autocomplete="current-password" required>
+      <button>Unlock</button>
+    </form>
+  </div>
   <p id="loginMessage" class="bad"></p>
 
+  <select id="serverPick" hidden></select>
+  <div id="licenses" class="card" hidden></div>
   <div id="fields" class="card" hidden></div>
   <div id="bar" class="bar" hidden>
     <button id="save" class="primary">Save changes</button>

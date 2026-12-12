@@ -1,0 +1,111 @@
+import fs from 'fs'
+import crypto from 'crypto'
+import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js'
+                       // frakits            // heroeyad.
+export const owners = ['464025143790927872', '349318484817084416']
+
+const licensesPath = new URL('../licenses.json', import.meta.url)
+const tmpLicensesPath = new URL('../licenses.json.tmp', import.meta.url)
+const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+const day = 86400000
+let keys = fs.existsSync(licensesPath) ? JSON.parse(fs.readFileSync(licensesPath, 'utf8')) : null
+
+export const licenseCommand = new SlashCommandBuilder().setName('license').setDescription('Manage this server\'s bot license')
+  .addSubcommand(sub => sub.setName('redeem').setDescription('Use a license key in this server').addStringOption(o => o.setName('key').setDescription('The license key').setRequired(true)))
+  .addSubcommand(sub => sub.setName('status').setDescription('Show when this server\'s license runs out'))
+  .addSubcommand(sub => sub.setName('generate').setDescription('Bot owners only: make license keys').addIntegerOption(o => o.setName('days').setDescription('How long it lasts once redeemed, leave empty for forever').setMinValue(1).setMaxValue(3650)).addIntegerOption(o => o.setName('count').setDescription('How many keys, defaults to 1').setMinValue(1).setMaxValue(25)).addStringOption(o => o.setName('note').setDescription('Who the keys are for').setMaxLength(100)))
+  .addSubcommand(sub => sub.setName('list').setDescription('Bot owners only: show licensed servers and unused keys'))
+  .addSubcommand(sub => sub.setName('revoke').setDescription('Bot owners only: delete a key, or every key of a server').addStringOption(o => o.setName('target').setDescription('License key or server id').setRequired(true)))
+
+function saveLicenses() {
+  fs.writeFileSync(tmpLicensesPath, JSON.stringify(keys, null, 2))
+  fs.renameSync(tmpLicensesPath, licensesPath)
+}
+
+const newKey = () => Array.from({ length: 4 }, () => Array.from({ length: 5 }, () => letters[crypto.randomInt(letters.length)]).join('')).join('-')
+const when = ends => ends === Infinity ? 'never runs out gg' : `${ends > Date.now() ? 'runs out' : 'ran out gg'} <t:${Math.floor(ends / 1000)}:R>`
+
+export const until = guildId => Math.max(0, ...Object.values(keys ?? {}).filter(license => license.guild === guildId).map(license => license.expires ?? Infinity))
+export const licensed = guildId => until(guildId) > Date.now()
+
+export function keyLicense(key) {
+  const name = key.trim().toUpperCase()
+  return keys && Object.hasOwn(keys, name) ? keys[name] : undefined
+}
+
+export function makeKeys(days, count, note, by) {
+  const made = Array.from({ length: count }, newKey)
+  for (const key of made) keys[key] = { days, note, by, made: Date.now() }
+  saveLicenses()
+  return made
+}
+
+export function revokeLicenses(target) {
+  const gone = Object.keys(keys).filter(key => key === target.toUpperCase() || keys[key].guild === target)
+  for (const key of gone) delete keys[key]
+  if (gone.length) saveLicenses()
+  return gone.length
+}
+
+export function licenseList() {
+  return {
+    servers: [...new Set(Object.values(keys).map(license => license.guild).filter(Boolean))].map(id => ({ id, ends: until(id) })),
+    unused: Object.entries(keys).filter(([, license]) => !license.guild).map(([key, { days, note }]) => ({ key, days, note }))
+  }
+}
+
+export function licenseStatus(guildId) {
+  const ends = until(guildId)
+  const redeem = 'ermmm ask the bot owners for a key, then use `/license redeem`.'
+  if (!ends) return `ts server has no license. ${redeem}`
+  return `ts server's license ${when(ends)}.${ends > Date.now() ? '' : ` ${redeem}`}`
+}
+
+export function startLicenses(client) {
+  if (keys) return
+  keys = {}
+  for (const guild of client.guilds.cache.values()) keys[newKey()] = { days: 0, note: `${guild.name}, had the bot before licenses`, made: Date.now(), guild: guild.id, expires: null }
+  saveLicenses()
+  console.log(`made licenses.json, the ${client.guilds.cache.size} server(s) the bot is already in got a license that never runs out`)
+}
+
+function redeem(interaction, owner) {
+  if (!owner && !interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) return 'You need the Manage Server permission to redeem a key.'
+  const license = keyLicense(interaction.options.getString('key'))
+  if (!license) return 'that key doesn\'t exist.'
+  if (license.guild) return license.guild === interaction.guildId ? 'ts server already used that key.' : 'that key was already used in another server.'
+  const ends = until(interaction.guildId)
+  if (ends === Infinity) return 'ts server already has a license that never runs out.'
+  license.guild = interaction.guildId
+  license.redeemedBy = interaction.user.id
+  license.expires = license.days ? Math.max(ends, Date.now()) + license.days * day : null
+  saveLicenses()
+  return `key redeemed !! ${licenseStatus(interaction.guildId)}`
+}
+
+export function license(interaction) {
+  const sub = interaction.options.getSubcommand()
+  const owner = owners.includes(interaction.user.id)
+  if (sub === 'status') return licenseStatus(interaction.guildId)
+  if (sub === 'redeem') return redeem(interaction, owner)
+  if (!owner) return 'yo only the bot owners can do that big boi'
+
+  if (sub === 'generate') {
+    const days = interaction.options.getInteger('days') ?? 0
+    const made = makeKeys(days, interaction.options.getInteger('count') ?? 1, interaction.options.getString('note')?.trim() ?? '', interaction.user.id)
+    return `${made.length} key(s), each lasts ${days ? `${days} day(s)` : 'forever'} once it's redeemed:\n${made.map(key => `\`${key}\``).join('\n')}`
+  }
+
+  if (sub === 'list') {
+    const { servers, unused } = licenseList()
+    return [
+      servers.length ? '**Licensed servers**' : 'No servers have a license.',
+      ...servers.map(({ id, ends }) => `- ${interaction.client.guilds.cache.get(id)?.name ?? 'Server the bot left'} (\`${id}\`): ${when(ends)}`),
+      unused.length ? '**Unused keys**' : 'No unused keys.',
+      ...unused.map(({ key, days, note }) => `- \`${key}\` ${days ? `${days} day(s)` : 'forever'}${note ? `, ${note}` : ''}`)
+    ].join('\n').slice(0, 2000)
+  }
+
+  const gone = revokeLicenses(interaction.options.getString('target').trim())
+  return gone ? `Deleted ${gone} key(s).` : 'no key or server matches that brudder'
+}

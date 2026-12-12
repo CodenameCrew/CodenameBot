@@ -4,8 +4,9 @@ import { ctx } from './stuff/ctx.js'
 import { loop } from './stuff/poll.js'
 import { setupBugSync } from './stuff/bugsync.js'
 import { settingsCommands } from './stuff/settings.js'
-import { feedCommand, setupCommand, systemInfoCommand, handleCommand } from './stuff/commands.js'
+import { feedCommand, setupCommand, systemInfoCommand, inviteCommand, handleCommand } from './stuff/commands.js'
 import { startPanel } from './stuff/panel.js'
+import { licenseCommand, startLicenses } from './stuff/licenses.js'
 
 console.log(process.env.GITHUB_TOKEN ? 'github token loaded' : 'no github token, requests are anonymous')
 console.log(repos.length ? `watching ${repos.join(', ')}` : 'no repos in config.json, nothing to watch')
@@ -26,8 +27,9 @@ if (dryRun) {
   client.on(Events.InteractionCreate, handleCommand)
 
   client.once(Events.ClientReady, async () => {
+    startLicenses(client)
     try {
-      const set = await client.application.commands.set([feedCommand, setupCommand, systemInfoCommand, ...settingsCommands])
+      const set = await client.application.commands.set([feedCommand, setupCommand, systemInfoCommand, inviteCommand, licenseCommand, ...settingsCommands])
       console.log(`registered ${set.size} slash commands: ${set.map(command => command.name).join(', ')}`)
     } catch (err) {
       console.log(`registering slash commands failed: ${err.message}`)

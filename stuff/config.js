@@ -23,6 +23,8 @@ export let repos = config.repos
 export let excludedRepos = config.excludedRepos
 export let tracked = config.tracked
 export const dryRun = !!process.env.DRY_RUN
+export const panelUrl = (process.env.PANEL_URL || 'https://bot.codename-engine.com').replace(/\/+$/, '')
+export const inviteUrl = clientId => `https://discord.com/oauth2/authorize?client_id=${clientId}&scope=bot+applications.commands&permissions=347136`
 export let allowedRoles = config.allowedRoles
 export let noCommentGuilds = config.noCommentGuilds
 
