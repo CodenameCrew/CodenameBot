@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy - Codename Engine bot</title>
+<meta name="theme-color" content="#b265bd">
+<link rel="icon" href="img/favicon.ico" sizes="any">
+<link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="stylesheet.css">
+</head>
+<body>
+<div class="header">
+  <header>
+    <a href="/">
+      <img src="img/logo-banner.png" alt="Codename" class="desktop">
+      <img src="img/logo-banner-mini.png" alt="Codename" class="mobile">
+    </a>
+    <h2 class="header-title">Privacy</h2>
+  </header>
+</div>
+
+<main>
+  <div class="card page">
+    <h1>Privacy</h1>
+    <p>Last updated December 20, 2026. This page explains what the Codename Engine Discord bot keeps, why, and how to delete it.</p>
+
+    <h2>What the bot keeps</h2>
+    <ul>
+      <li><b>Server settings</b>, when someone with Manage Server sets the bot up: the server ID, the repos it watches, the channel, forum and role IDs it uses, filters, digest, preview and code change settings, and the GitHub account name it's connected with.</li>
+      <li><b>The GitHub connection</b>: the GitHub App installation ID, or the GitHub token pasted with <code>/github token</code> or on the panel. Tokens are never shown again and are only used to read the repos picked for that server.</li>
+      <li><b>Repo progress</b>, so the bot knows what's new: branch heads, pull request and issue numbers and states, and the IDs of the last comments, reviews, workflow runs and events it has seen. It also keeps the IDs of messages and threads it posted, so it can update them.</li>
+      <li><b>Linked accounts</b>, when you run <code>/link github</code>: your Discord user ID with your GitHub username and user ID. The GitHub login is only used once to find out who you are, the bot doesn't keep it.</li>
+      <li><b>Todo lists</b>, when a server turns them on: the tasks and their steps, the Discord user IDs of people who added or have a task, the issues and pull requests that were claimed, and reminders with who they're for and which channel they go to. Finished tasks are deleted after 30 days.</li>
+      <li><b>Licenses</b>: license keys, which server redeemed them and when they run out, the Discord user IDs of who made and redeemed them, and a note about who they're for and who paid.</li>
+      <li><b>Support tickets</b>, when you use <code>/support</code>: your Discord user ID, the server and channel you asked from, the subject and the last answer. They're deleted when the ticket is closed. The messages themselves are posted in a forum only the bot team can see, with your server's license, and stay there.</li>
+      <li><b>Panel logins</b>: when you log in here with Discord, your user ID, name and the IDs of servers you manage are kept in memory for up to 7 days. They're not saved to disk and are gone when the bot restarts.</li>
+    </ul>
+
+    <h2>Messages</h2>
+    <p>The bot reads messages in channels it can see to find GitHub links and turn them into cards. It doesn't save those messages. Links it already previewed are remembered for 2 minutes so the same card isn't posted twice.</p>
+    <p>In the Codename Engine servers, posts in the bug report forums are copied between the public and dev forums. That only happens in those two forums.</p>
+
+    <h2>Who sees it</h2>
+    <ul>
+      <li>The bot only posts a server's repo updates in that server.</li>
+      <li>Code changes are read from GitHub when they're shown and aren't saved. They only show for public repos, unless someone with Manage Server turns them on for private ones.</li>
+      <li>Everyone who can see the todo list's channel can read its tasks, claimed private issues included.</li>
+      <li>Link previews of private repos only show in servers that watch those repos. Everywhere else, only public repos get a card.</li>
+      <li>The bot talks to GitHub to read repos and to Discord to post. Nothing is sold or shared with anyone else.</li>
+      <li>The bot owners can see the stored data while running and fixing the bot.</li>
+    </ul>
+
+    <h2>Deleting your data</h2>
+    <ul>
+      <li><code>/github forget</code> deletes a server's settings, GitHub connection and repo progress right away.</li>
+      <li>Removing the bot from a server does the same, and deletes its todo list and reminders.</li>
+      <li>Uninstalling the GitHub App on GitHub disconnects it from every server using it.</li>
+      <li><code>/link remove</code> deletes your linked GitHub account.</li>
+      <li>If you used a GitHub token, delete it on GitHub too once you don't need it.</li>
+    </ul>
+
+    <h2>Questions</h2>
+    <p>Ask the bot owners in the Codename Engine Discord server. If this page changes, the date at the top changes with it.</p>
+  </div>
+</main>
+<footer><a href="/">Panel</a> · <a href="/terms">Terms</a></footer>
+</body>
+</html>

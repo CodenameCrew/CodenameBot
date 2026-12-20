@@ -2,6 +2,14 @@
 .env
 node_modules
 state.json
+config.old.json
 config.json.tmp
 licenses.json
 licenses.json.tmp
+feeds.json
+feeds.json.tmp
+bot.db
+bot.db-wal
+bot.db-shm
+*.bak
+*.pem

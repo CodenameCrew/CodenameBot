@@ -1,65 +1,95 @@
 import { config, repos, excludedRepos, tracked, store, save } from './config.js'
 import { ctx } from './ctx.js'
-import { gh } from './github.js'
-import { images, quote, by, commitLine, reviewNote } from './format.js'
-import { post, update, notify, buildCard } from './messages.js'
+import { gh, tryGh, graphql, limitedUntil } from './github.js'
+import { images, quote, by, commitLine, pickedBy, reviewNote, changes, prFacts, assets } from './format.js'
+import { post, update, notify, buildCard, isOfficial } from './messages.js'
 import { openThread, postInThread, closeThread, syncTags } from './forums.js'
+import { activeFeeds, failing, feedToken } from './feeds.js'
+import { hiddenUser, hiddenLabels, skippedCommit } from './filters.js'
+import { mentioned, discordIdsFor } from './app.js'
+import { digests } from './digest.js'
+import { branchesFor } from './routes.js'
+import { withDiff, smallChange } from './diff.js'
 
-const day = 24 * 60 * 60 * 1000
+const hour = 60 * 60 * 1000
+const day = 24 * hour
 const green = 0x238636
 const red = 0xda3633
 const purple = 0x8957e5
 const gray = 0x6e7681
 const yellow = 0xe3b341
-const prTags = { officialPulls: 'Engine PR', unofficialPulls: 'Library-Fork PR' }
+const pink = 0xdb61a2
+const started = new Set()
+const prints = new Map()
+const checked = new Map()
+export const seen = new Map()
+export let homeRepos = []
+const hot = new Map()
+const woken = new Set()
+let timer = null
+let soon = false
+let running = false
+let again = false
+const shape = `refs(refPrefix: "refs/heads/", first: 100) { nodes { name target { oid } } }
+  tags: refs(refPrefix: "refs/tags/", first: 1, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { totalCount nodes { name } }
+  pullRequests(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { updatedAt } }
+  issues(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { updatedAt } }
+  releases(first: 1, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { updatedAt publishedAt } }
+  stargazerCount
+  forkCount`
 
-function prKind() {
-  if (config.officialRepos.some(name => name.toLowerCase() === ctx.repo.toLowerCase())) return 'officialPulls'
-  if (ctx.repoInfo.fork) return 'unofficialPulls'
+const api = path => gh(path, ctx.token)
+const optional = path => tryGh(path, ctx.token)
+const hiddenItem = item => !item || hiddenUser(item.user) || hiddenLabels(item.labels ?? [])
+const others = (logins, self) => logins.filter(login => login && login.toLowerCase() !== self?.toLowerCase())
+
+function prForum() {
+  if (ctx.feed) return 'Pull requests'
+  if (isOfficial(ctx.repo)) return 'Engine PR'
+  if (ctx.repoInfo.fork) return 'Library-Fork PR'
 }
 
-function prBase(pr) {
+async function prBase(pr) {
+  const full = await optional(`/repos/${ctx.repo}/pulls/${pr.number}`) ?? pr
   const status = pr.merged_at ? ' · Merged' : pr.state === 'closed' ? ' · Closed' : ''
-  return {
+  const files = smallChange(full.changed_files, full.additions + full.deletions) ? await optional(`/repos/${ctx.repo}/pulls/${pr.number}/files`) : null
+  return withDiff({
     color: pr.merged_at ? purple : pr.state === 'closed' ? red : green,
     avatar: pr.user.avatar_url,
     link: pr.html_url,
     images: images(pr.body),
     header: `*${pr.user.login} opened a pull request*\n## \`${ctx.repoName}/${pr.base.ref}\`\n**[Pull request #${pr.number}](${pr.html_url})**${status}`,
-    blocks: [`**[${pr.title}](${pr.html_url})**${quote(pr.body)}\n-# *${by(pr.user, 'opened', pr.created_at)}*`]
-  }
+    blocks: [`**[${pr.title}](${pr.html_url})**${quote(pr.body)}\n${prFacts(full)}\n-# *${by(pr.user, 'opened', pr.created_at)}*`]
+  }, ctx.repoInfo, `#${pr.number}`, files ?? [], ctx.feed ?? config)
 }
 
-async function postReview(number, reviewId, reviewComments, titles) {
+async function postReview(number, reviewId, reviewComments, items) {
   if (ctx.state.reviews.includes(reviewId)) return
-  let review
-  try {
-    review = await gh(`/repos/${ctx.repo}/pulls/${number}/reviews/${reviewId}`)
-  } catch (err) {
-    if (!err.message.includes(' 404 ')) throw err
-  }
+  const review = await optional(`/repos/${ctx.repo}/pulls/${number}/reviews/${reviewId}`)
   ctx.state.reviews.push(reviewId)
   const comments = reviewComments.filter(c => c.pull_request_review_id === reviewId).reverse()
   const quiet = review?.state === 'COMMENTED' && !review.body
-  if (!review || (quiet && !comments.length)) return
+  const pr = items[number]
+  if (!review || (quiet && !comments.length) || hiddenUser(review.user) || hiddenLabels(pr?.labels ?? [])) return
 
   const verb = quiet ? 'commented' : { APPROVED: 'approved', CHANGES_REQUESTED: 'requested changes' }[review.state] ?? 'reviewed'
   const info = {
     user: review.user,
     action: verb,
-    title: quiet ? `New review comment${comments.length === 1 ? '' : 's'} on pull request #${number}: ${titles[number] ?? ''}` : `Pull request #${number} ${verb}: ${titles[number] ?? ''}`,
+    title: quiet ? `New review comment${comments.length === 1 ? '' : 's'} on pull request #${number}: ${pr?.title ?? ''}` : `Pull request #${number} ${verb}: ${pr?.title ?? ''}`,
     url: review.html_url,
     body: review.body,
     notes: [...comments.slice(0, 5).map(reviewNote), ...(comments.length > 5 ? [`-# and ${comments.length - 5} more comment(s)`] : [])],
     footer: by(review.user, verb, review.submitted_at),
     color: review.state === 'APPROVED' ? green : review.state === 'CHANGES_REQUESTED' ? red : null
   }
-  await notify({ ...info, kind: quiet ? 'comments' : prKind() })
+  const logins = others([pr?.user.login, ...mentioned(review.body), ...comments.flatMap(c => mentioned(c.body))], review.user.login)
+  await notify({ ...info, kind: quiet ? 'comments' : 'pulls', mention: { logins } })
   await postInThread(`pr-${number}`, buildCard(info))
 }
 
 function openPrThread(key, pr) {
-  return openThread(key, prTags[prKind()], `PR #${pr.number} ${pr.title}`, buildCard({
+  return openThread(key, prForum(), `PR #${pr.number} ${pr.title}`, buildCard({
     user: pr.user,
     action: 'opened a pull request',
     heading: `${ctx.repoName}/${pr.base.ref}`,
@@ -94,6 +124,8 @@ function issueThreadChange(issue) {
   return closeThread(`issue-${issue.number}`, payload, 'Closed')
 }
 
+export const ownedRepos = async (owner, token) => (await gh(`/users/${owner}/repos?per_page=100`, token)).map(repo => repo.full_name)
+
 export async function watched() {
   const names = []
   for (const entry of repos) {
@@ -102,8 +134,7 @@ export async function watched() {
       continue
     }
     try {
-      const owned = await gh(`/users/${entry}/repos?per_page=100`)
-      names.push(...owned.map(r => r.full_name))
+      names.push(...await ownedRepos(entry))
     } catch (err) {
       if (Date.now() < ctx.rateLimitedUntil) throw err
       console.log(`listing repos failed for ${entry}: ${err.message}`)
@@ -113,61 +144,143 @@ export async function watched() {
   return names.filter(name => !excluded.includes(name.toLowerCase()))
 }
 
-async function poll() {
-  ctx.backfilling = ctx.backfill
-  ctx.backfill = false
-  for (const name of await watched()) {
+async function fingerprints(names) {
+  if (!names.length) return []
+  const query = names.map((name, i) => {
+    const [owner, repo] = name.split('/')
+    return `r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(repo)}) { ${shape} }`
+  })
+  const data = await graphql(`{\n${query.join('\n')}\n}`, ctx.token).catch(() => null)
+  return names.map((_, i) => data ? JSON.stringify(data[`r${i}`] ?? null) : null)
+}
+
+const waiting = state => Object.values(state?.messages ?? {}).some(entry => !entry.finished && Date.now() - entry.createdAt < hour)
+
+async function pollRepos(names, feed, awake) {
+  ctx.feed = feed
+  ctx.token = null
+  ctx.states = feed ? (store.servers[feed.guild] ??= {}) : store.repos
+  ctx.firstPoll = !started.has(feed?.guild ?? '')
+  const keyOf = name => `${feed?.guild ?? ''} ${name}`
+  const fail = (name, err) => {
+    if (failing.get(keyOf(name)) !== err.message) console.log(`poll failed for ${name}: ${err.message}`)
+    failing.set(keyOf(name), err.message)
+  }
+  if (feed) {
     try {
-      ctx.repoInfo = await gh(`/repos/${name}`)
+      ctx.token = await feedToken(feed)
+    } catch (err) {
+      for (const name of names) fail(name, err)
+      return
+    }
+  }
+  const found = await fingerprints(names)
+  const lastCheck = name => checked.get(keyOf(name)) ?? 0
+  const stale = names.filter(name => Date.now() - lastCheck(name) > 60000).sort((a, b) => lastCheck(a) - lastCheck(b)).slice(0, feed ? 1 : 2)
+  for (const [i, name] of names.entries()) {
+    const key = keyOf(name)
+    if (found[i] === null || found[i] !== prints.get(key) || awake.has(name.toLowerCase())) hot.set(key, 3)
+    else seen.set(key, Date.now())
+    const rounds = hot.get(key) ?? 0
+    if (rounds) hot.set(key, rounds - 1)
+    if (!ctx.backfilling && !rounds && !stale.includes(name) && !waiting(ctx.states[name])) continue
+    try {
+      ctx.repoInfo = await api(`/repos/${name}`)
       ctx.repo = ctx.repoInfo.full_name
       ctx.repoName = ctx.repoInfo.name
       ctx.repoUrl = ctx.repoInfo.html_url
-      ctx.state = store.repos[ctx.repo]
+      ctx.state = ctx.states[ctx.repo]
       await pollRepo()
+      prints.set(key, found[i])
+      checked.set(key, Date.now())
+      seen.set(key, Date.now())
+      failing.delete(key)
     } catch (err) {
-      if (Date.now() < ctx.rateLimitedUntil) throw err
-      console.log(`poll failed for ${name}: ${err.message}`)
+      if (Date.now() < limitedUntil(ctx.token)) throw err
+      fail(name, err)
     }
   }
-  ctx.firstPoll = false
-  ctx.backfilling = false
+  started.add(feed?.guild ?? '')
+}
+
+async function poll() {
+  const awake = new Set(woken)
+  woken.clear()
+  let home = []
+  if (Date.now() >= ctx.rateLimitedUntil) {
+    ctx.backfilling = ctx.backfill
+    ctx.backfill = false
+    try {
+      home = homeRepos = await watched()
+      await pollRepos(home, null, awake)
+    } catch (err) {
+      console.log(`poll failed: ${err.message}`)
+      if (ctx.backfilling) ctx.backfill = true
+    }
+    ctx.backfilling = false
+  }
+  for (const feed of activeFeeds()) {
+    ctx.backfilling = ctx.backfills.delete(feed.guild)
+    try {
+      await pollRepos(feed.repos, feed, awake)
+    } catch (err) {
+      console.log(`poll failed for server ${feed.guild}: ${err.message}`)
+      if (ctx.backfilling) ctx.backfills.add(feed.guild)
+    }
+    ctx.backfilling = false
+  }
+  ctx.feed = null
+  ctx.token = null
   save()
+  await digests(home).catch(err => console.log(`digest failed: ${err.message}`))
 }
 
 async function pollRepo() {
   const { repo, repoName, repoUrl, repoInfo } = ctx
   let state = ctx.state
 
-  const branches = await gh(`/repos/${repo}/branches?per_page=100`)
-  const tags = await gh(`/repos/${repo}/tags?per_page=100`)
-  const pulls = await gh(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100`)
-  const allIssues = await gh(`/repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=100`)
-  const comments = await gh(`/repos/${repo}/issues/comments?sort=created&direction=desc&per_page=100`)
-  const reviewComments = await gh(`/repos/${repo}/pulls/comments?sort=created&direction=desc&per_page=100`)
-  const releases = await gh(`/repos/${repo}/releases?per_page=20`)
-  const { workflow_runs: runs } = await gh(`/repos/${repo}/actions/runs?per_page=50`)
-  const events = await gh(`/repos/${repo}/events?per_page=100`)
+  const [branches, tags, pullList, issueList, comments, reviewComments, releases, runList, eventList] = await Promise.all([
+    api(`/repos/${repo}/branches?per_page=100`),
+    api(`/repos/${repo}/tags?per_page=100`),
+    optional(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100`),
+    optional(`/repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=100`),
+    optional(`/repos/${repo}/issues/comments?sort=created&direction=desc&per_page=100`),
+    optional(`/repos/${repo}/pulls/comments?sort=created&direction=desc&per_page=100`),
+    api(`/repos/${repo}/releases?per_page=20`),
+    optional(`/repos/${repo}/actions/runs?per_page=50`),
+    optional(`/repos/${repo}/events?per_page=100`)
+  ])
+  const pulls = pullList ?? []
+  const allIssues = issueList ?? []
+  const runs = runList?.workflow_runs
+  const events = eventList ?? []
+  const lastCommentId = comments && Math.max(0, ...comments.map(c => c.id))
+  const doneRuns = runs?.filter(run => run.status === 'completed').map(run => `${run.id}-${run.run_attempt}`)
+  const reviewersOf = pr => (pr.requested_reviewers ?? []).map(user => user.login)
+  const openReviewers = () => Object.fromEntries(pulls.filter(pr => pr.state === 'open').map(pr => [pr.number, reviewersOf(pr)]))
 
-  const heads = Object.fromEntries(branches
-    .filter(b => !config.branch || b.name === config.branch)
-    .map(b => [b.name, b.commit.sha]))
+  const heads = Object.fromEntries(branches.map(b => [b.name, b.commit.sha]))
+  const picked = branchesFor((ctx.feed ?? config).branches, repo)
+  const wanted = name => !picked.length || picked.some(branch => branch.toLowerCase() === name.toLowerCase())
   const tagShas = Object.fromEntries(tags.map(t => [t.name, t.commit.sha]))
   const issues = allIssues.filter(issue => !issue.pull_request)
-  const titles = Object.fromEntries([...allIssues, ...pulls].map(item => [item.number, item.title]))
+  const items = Object.fromEntries([...allIssues, ...pulls].map(item => [item.number, item]))
+  const builds = ctx.feed ? ctx.feed.builds : tracked.map(({ name }) => name)
   const since = new Date(state?.since)
 
   if (!state) {
-    state = ctx.state = store.repos[repo] = {
+    state = ctx.state = ctx.states[repo] = {
       since: new Date().toISOString(),
       branches: heads,
       tags: tagShas,
       prs: Object.fromEntries(pulls.map(pr => [pr.number, pr.merged_at ? 'merged' : pr.state])),
       issues: Object.fromEntries(issues.map(issue => [issue.number, issue.state])),
-      lastCommentId: Math.max(0, ...comments.map(c => c.id)),
-      reviewComments: reviewComments.map(c => c.id),
+      lastCommentId,
+      reviewComments: reviewComments?.map(c => c.id),
       reviews: [],
+      reviewers: openReviewers(),
       lastReleaseId: Math.max(0, ...releases.map(r => r.id)),
-      runs: runs.filter(run => run.status === 'completed').map(run => `${run.id}-${run.run_attempt}`),
+      runs: doneRuns,
       events: events.map(e => e.id),
       messages: {},
       threads: {}
@@ -178,20 +291,25 @@ async function pollRepo() {
   }
 
   state.threads ??= {}
-  state.reviewComments ??= reviewComments.filter(c => c.id <= (state.lastReviewCommentId ?? Infinity)).map(c => c.id)
+  state.reviewComments ??= reviewComments?.filter(c => c.id <= (state.lastReviewCommentId ?? Infinity)).map(c => c.id)
   state.reviews ??= []
+  state.reviewers ??= openReviewers()
+  state.lastCommentId ??= lastCommentId
+  state.runs ??= doneRuns
   delete state.lastReviewCommentId
   const closing = []
+  const wasEmpty = !Object.keys(state.branches).length
 
   for (const [kind, now, before, path] of [['Branch', heads, state.branches, 'tree'], ['Tag', tagShas, state.tags, 'releases/tag']]) {
+    const shown = name => kind === 'Tag' || wanted(name)
     for (const name of Object.keys(now)) {
       if (name in before) continue
-      await notify({ heading: `${repoName}/${name}`, title: `${kind} created`, url: `${repoUrl}/${path}/${name}`, color: green })
+      if (shown(name)) await notify({ heading: `${repoName}/${name}`, title: `${kind} created`, url: `${repoUrl}/${path}/${name}`, color: green, kind: 'branches' })
       before[name] = null
     }
     for (const name of Object.keys(before)) {
       if (name in now) continue
-      await notify({ heading: `${repoName}/${name}`, title: `${kind} deleted`, url: `${repoUrl}/${kind === 'Tag' ? 'tags' : 'branches'}`, color: red })
+      if (shown(name)) await notify({ heading: `${repoName}/${name}`, title: `${kind} deleted`, url: `${repoUrl}/${kind === 'Tag' ? 'tags' : 'branches'}`, color: red, kind: 'branches' })
       delete before[name]
     }
   }
@@ -200,28 +318,33 @@ async function pollRepo() {
 
   for (const [name, sha] of Object.entries(heads)) {
     const old = state.branches[name]
-    if (old === sha) continue
+    if (old === sha || !wanted(name)) continue
 
     let commits = []
     let count = 0
     let url
+    let files
+    let spec = sha.slice(0, 12)
     let forced = false
     try {
-      const compare = await gh(`/repos/${repo}/compare/${old ?? repoInfo.default_branch}...${sha}`)
+      const compare = await api(`/repos/${repo}/compare/${old ?? repoInfo.default_branch}...${sha}`)
       commits = compare.commits
       count = compare.total_commits
       url = compare.html_url
+      files = compare.files
+      const from = old ?? compare.base_commit?.sha
+      if (from) spec = `${from.slice(0, 12)}...${spec}`
       forced = !!old && (compare.status === 'diverged' || compare.status === 'behind')
     } catch (err) {
-      if (Date.now() < ctx.rateLimitedUntil) throw err
+      if (Date.now() < limitedUntil(ctx.token)) throw err
       if (old && err.message.includes(' 404 ')) forced = true
     }
 
     if (forced) {
-      const head = await gh(`/repos/${repo}/commits/${sha}`)
+      const head = await api(`/repos/${repo}/commits/${sha}`)
       const push = events.find(e => e.type === 'PushEvent' && e.payload.head === sha)
       const user = push?.actor ?? head.author
-      await notify({
+      if (!hiddenUser(user)) await notify({
         user,
         action: 'force pushed',
         heading: `${repoName}/${name}`,
@@ -239,24 +362,42 @@ async function pollRepo() {
     }
 
     if (!commits.length && old) {
-      commits = [await gh(`/repos/${repo}/commits/${sha}`)]
+      commits = [await api(`/repos/${repo}/commits/${sha}`)]
       count = 1
       url = commits[0].html_url
+      files = commits[0].files
+      spec = sha.slice(0, 12)
+    } else if (!commits.length && wasEmpty && name === repoInfo.default_branch) {
+      commits = [...await api(`/repos/${repo}/commits?sha=${sha}&per_page=100`)].reverse()
+      count = commits.length
+      url = `${repoUrl}/commits/${name}`
     }
-    if (!commits.length) {
+    const shown = commits.filter(commit => !skippedCommit(commit))
+    count -= commits.length - shown.length
+    if (!shown.length) {
       state.branches[name] = sha
       save()
       continue
     }
 
-    const latest = commits[commits.length - 1]
-    const pusher = latest.author?.login ?? latest.commit.author.name
-    await post(`push-${name}-${sha}`, 'commits', sha, {
-      avatar: latest.author?.avatar_url ?? repoInfo.owner.avatar_url,
+    const latest = shown[shown.length - 1]
+    const merged = pulls.filter(pr => pr.merged_at && pr.base.ref === name && shown.some(commit => commit.sha === pr.merge_commit_sha))
+    const picks = merged.length ? 0 : shown.filter(pickedBy).length
+    const merger = merged.length ? (await optional(`/repos/${repo}/pulls/${merged[0].number}`))?.merged_by : null
+    const pusher = merger ?? events.find(e => e.type === 'PushEvent' && e.payload.head === sha)?.actor ?? (pickedBy(latest) ? latest.committer : latest.author)
+    const commitCount = `[${count} ${picks === shown.length ? 'cherry-picked' : 'new'} commit${count === 1 ? '' : 's'}](${url})`
+    const header = merged.length
+      ? [...merged.slice(0, 5).map(pr => `**[Merged #${pr.number} ${pr.title.slice(0, 100)}](${pr.html_url})**`), commitCount].join('\n')
+      : `**${commitCount}**${picks && picks < shown.length ? ` · ${picks} cherry-picked` : ''}`
+    const action = merged.length ? `merged ${merged.length === 1 ? 'a pull request' : `${merged.length} pull requests`}` : picks === shown.length ? 'cherry-picked' : 'pushed'
+    const base = {
+      color: merged.length ? purple : picks === shown.length ? pink : undefined,
+      avatar: pusher?.avatar_url ?? repoInfo.owner.avatar_url,
       link: latest.html_url,
-      header: `*${pusher} pushed*\n## \`${repoName}/${name}\`\n**[${count} new commit${count === 1 ? '' : 's'}](${url})**`,
-      blocks: commits.slice(-5).map(commitLine)
-    })
+      header: `*${pusher?.login ?? (pickedBy(latest) || latest.commit.author.name)} ${action}*\n## \`${repoName}/${name}\`\n${header}${changes(files)}`,
+      blocks: shown.slice(-5).map(commit => commitLine(commit, !merged.length))
+    }
+    await post(`push-${name}-${sha}`, 'commits', sha, files?.length && shown.length === commits.length ? withDiff(base, repoInfo, spec, files, ctx.feed ?? config) : base)
     state.branches[name] = sha
     save()
   }
@@ -267,36 +408,38 @@ async function pollRepo() {
     const prState = pr.merged_at ? 'merged' : pr.state
     const was = state.prs[pr.number]
     const entry = state.messages[key]
+    const hide = hiddenItem(pr)
 
-    if (ctx.backfilling && prState === 'open' && !state.threads[key]) await openPrThread(key, pr)
+    if (ctx.backfilling && prState === 'open' && !state.threads[key] && !hide) await openPrThread(key, pr)
     await syncTags(key, pr.labels.map(label => label.name))
 
     if (was === prState) {
       if (entry && entry.sha !== pr.head.sha) {
         entry.sha = pr.head.sha
-        entry.base = prBase(pr)
+        entry.base = await prBase(pr)
+        entry.createdAt = Date.now()
         await update(key)
       }
       continue
     }
 
     if (was === undefined) {
-      if (new Date(pr.created_at) >= since) {
-        await post(key, prKind(), pr.head.sha, prBase(pr), prState)
+      if (new Date(pr.created_at) >= since && !hide) {
+        await post(key, 'pulls', pr.head.sha, await prBase(pr), prState, { logins: others(mentioned(pr.body), pr.user.login) })
         await openPrThread(key, pr)
       }
     } else if (entry) {
-      entry.base = prBase(pr)
+      entry.base = await prBase(pr)
       entry.prState = prState
       entry.sha = pr.head.sha
       await update(key)
-    } else {
+    } else if (!hide) {
       await notify({
         heading: `${repoName}/${pr.base.ref}`,
         title: `Pull request #${pr.number} ${prState === 'open' ? 'reopened' : prState}: ${pr.title}`,
         url: pr.html_url,
         color: prState === 'merged' ? purple : prState === 'closed' ? red : green,
-        kind: prKind()
+        kind: 'pulls'
       })
     }
     closing.push(() => prThreadChange(pr, prState))
@@ -304,11 +447,32 @@ async function pollRepo() {
     save()
   }
 
+  for (const pr of pulls.filter(pr => pr.state === 'open')) {
+    const now = reviewersOf(pr)
+    const added = now.filter(login => !(state.reviewers[pr.number] ?? []).includes(login))
+    state.reviewers[pr.number] = now
+    if (!added.length || !discordIdsFor(added).length || hiddenItem(pr)) continue
+    await notify({
+      user: pr.user,
+      action: 'asked for a review',
+      heading: `${repoName}/${pr.base.ref}`,
+      title: `Review requested on pull request #${pr.number}: ${pr.title}`,
+      url: pr.html_url,
+      footer: `Waiting on ${added.join(', ')}`,
+      color: yellow,
+      kind: 'pulls',
+      mention: { logins: added }
+    })
+  }
+  for (const number of Object.keys(state.reviewers)) if (state.prs[number] !== 'open') delete state.reviewers[number]
+  save()
+
   for (const issue of [...issues].reverse()) {
     const was = state.issues[issue.number]
+    const hide = hiddenItem(issue)
     await syncTags(`issue-${issue.number}`, issue.labels.map(label => label.name))
     if (was === issue.state) continue
-    if (was === undefined && new Date(issue.created_at) >= since) {
+    if (was === undefined && new Date(issue.created_at) >= since && !hide) {
       const opened = {
         user: issue.user,
         action: 'opened an issue',
@@ -318,14 +482,15 @@ async function pollRepo() {
         footer: by(issue.user, 'opened', issue.created_at),
         color: green
       }
-      await notify(opened)
+      await notify({ ...opened, kind: 'issues', mention: { logins: others(mentioned(issue.body), issue.user.login) } })
       await openThread(`issue-${issue.number}`, 'Issues', `Issue #${issue.number} ${issue.title}`, buildCard(opened), issue.labels.map(label => label.name))
-    } else if (was !== undefined) {
+    } else if (was !== undefined && !hide) {
       const verb = issue.state === 'closed' ? 'closed' : 'reopened'
       await notify({
         title: `Issue #${issue.number} ${verb}: ${issue.title}`,
         url: issue.html_url,
-        color: issue.state === 'open' ? green : issue.state_reason === 'not_planned' ? gray : purple
+        color: issue.state === 'open' ? green : issue.state_reason === 'not_planned' ? gray : purple,
+        kind: 'issues'
       })
     }
     closing.push(() => issueThreadChange(issue))
@@ -333,29 +498,31 @@ async function pollRepo() {
     save()
   }
 
-  for (const comment of comments.filter(c => c.id > state.lastCommentId).reverse()) {
+  for (const comment of (comments ?? []).filter(c => c.id > state.lastCommentId).reverse()) {
     const number = comment.issue_url.split('/').pop()
     const kind = comment.html_url.includes('/pull/') ? 'pull request' : 'issue'
     const info = {
       user: comment.user,
       action: 'commented',
-      title: `New comment on ${kind} #${number}: ${titles[number] ?? ''}`,
+      title: `New comment on ${kind} #${number}: ${items[number]?.title ?? ''}`,
       url: comment.html_url,
       body: comment.body,
       footer: by(comment.user, 'commented', comment.created_at)
     }
-    await notify({ ...info, kind: 'comments' })
-    await postInThread(`${kind === 'issue' ? 'issue' : 'pr'}-${number}`, buildCard(info))
+    if (!hiddenUser(comment.user) && !hiddenLabels(items[number]?.labels ?? [])) {
+      await notify({ ...info, kind: 'comments', mention: { logins: others(mentioned(comment.body), comment.user.login) } })
+      await postInThread(`${kind === 'issue' ? 'issue' : 'pr'}-${number}`, buildCard(info))
+    }
     state.lastCommentId = comment.id
     save()
   }
 
-  for (const comment of reviewComments.filter(c => !state.reviewComments.includes(c.id)).reverse()) {
-    await postReview(comment.pull_request_url.split('/').pop(), comment.pull_request_review_id, reviewComments, titles)
+  for (const comment of (reviewComments ?? []).filter(c => !state.reviewComments.includes(c.id)).reverse()) {
+    await postReview(comment.pull_request_url.split('/').pop(), comment.pull_request_review_id, reviewComments, items)
     state.reviewComments.push(comment.id)
     save()
   }
-  state.reviewComments = state.reviewComments.slice(-500)
+  state.reviewComments = state.reviewComments?.slice(-500)
 
   for (const release of releases.filter(r => r.id > state.lastReleaseId && !r.draft).reverse()) {
     await notify({
@@ -364,18 +531,21 @@ async function pollRepo() {
       title: `${release.prerelease ? 'Pre-release' : 'Release'} published: ${release.name || release.tag_name}`,
       url: release.html_url,
       body: release.body,
+      notes: assets(release),
       footer: by(release.author, 'published', release.published_at),
-      color: green
+      color: green,
+      kind: 'releases',
+      mention: { release: true }
     })
     state.lastReleaseId = release.id
     save()
   }
 
-  for (const run of [...runs].reverse()) {
+  for (const run of [...runs ?? []].reverse()) {
     const key = `${run.id}-${run.run_attempt}`
-    if (run.status !== 'completed' || tracked.some(({ name }) => name === run.name) || state.runs.includes(key)) continue
+    if (run.status !== 'completed' || builds.includes(run.name) || state.runs.includes(key)) continue
     const success = run.conclusion === 'success'
-    await notify({
+    if (!hiddenUser(run.actor)) await notify({
       user: run.actor,
       action: 'triggered a workflow',
       heading: `${repoName}/${run.head_branch}`,
@@ -383,20 +553,21 @@ async function pollRepo() {
       title: `${run.name} #${run.run_number} ${run.conclusion}`,
       url: run.html_url,
       footer: by(run.actor, `triggered it by ${run.event}`, run.run_started_at),
-      color: success ? green : red
+      color: success ? green : red,
+      kind: 'actions'
     })
     state.runs.push(key)
     save()
   }
-  state.runs = state.runs.slice(-200)
+  state.runs = state.runs?.slice(-200)
 
   for (const event of [...events].reverse()) {
     if (state.events.includes(event.id)) continue
     const { actor, payload } = event
     let card
-    if (new Date(event.created_at) < since) card = null
+    if (new Date(event.created_at) < since || hiddenUser(actor)) card = null
     else if (event.type === 'PullRequestReviewEvent') {
-      if (payload.action === 'created') await postReview(payload.pull_request.number, payload.review.id, reviewComments, titles)
+      if (payload.action === 'created') await postReview(payload.pull_request.number, payload.review.id, reviewComments ?? [], items)
     } else if (event.type === 'CommitCommentEvent') {
       card = {
         action: 'commented',
@@ -404,12 +575,13 @@ async function pollRepo() {
         url: payload.comment.html_url,
         body: payload.comment.body,
         footer: by(actor, 'commented', payload.comment.created_at),
-        kind: 'comments'
+        kind: 'comments',
+        mention: { logins: others(mentioned(payload.comment.body), actor.login) }
       }
     } else if (event.type === 'WatchEvent') {
-      card = { action: 'starred', title: 'New star', url: `${repoUrl}/stargazers`, footer: by(actor, 'starred the repo', event.created_at), color: yellow }
+      card = { action: 'starred', title: 'New star', url: `${repoUrl}/stargazers`, footer: by(actor, 'starred the repo', event.created_at), color: yellow, kind: 'stars' }
     } else if (event.type === 'ForkEvent') {
-      card = { action: 'forked', title: `New fork: ${payload.forkee.full_name}`, url: payload.forkee.html_url, footer: by(actor, 'forked the repo', event.created_at) }
+      card = { action: 'forked', title: `New fork: ${payload.forkee.full_name}`, url: payload.forkee.html_url, footer: by(actor, 'forked the repo', event.created_at), kind: 'stars' }
     } else if (event.type === 'MemberEvent') {
       card = { action: `${payload.action} a collaborator`, title: `Collaborator ${payload.action}: ${payload.member.login}`, url: payload.member.html_url, footer: by(actor, payload.action, event.created_at) }
     } else if (event.type === 'GollumEvent') {
@@ -417,7 +589,7 @@ async function pollRepo() {
     } else if (event.type === 'PublicEvent') {
       card = { action: 'made the repo public', title: 'Repository made public', url: repoUrl, footer: by(actor, 'made it public', event.created_at) }
     }
-    if (card) await notify({ user: actor, ...card })
+    if (card) await notify({ user: actor, kind: 'other', ...card })
     state.events.push(event.id)
     save()
   }
@@ -434,12 +606,26 @@ async function pollRepo() {
   save()
 }
 
+export function wake(name) {
+  woken.add(name.toLowerCase())
+  if (running) again = true
+  else if (timer && !soon) {
+    clearTimeout(timer)
+    soon = true
+    timer = setTimeout(loop, 2000)
+  }
+}
+
 export async function loop() {
+  running = true
+  soon = false
+  again = false
   try {
     await poll()
   } catch (err) {
     console.log(`poll failed: ${err.message}`)
-    if (ctx.backfilling) ctx.backfill = true
   }
-  setTimeout(loop, Math.max((config.pollSeconds || 30) * 1000, ctx.rateLimitedUntil - Date.now()))
+  running = false
+  soon = again
+  timer = setTimeout(loop, again ? 2000 : (config.pollSeconds || 30) * 1000)
 }

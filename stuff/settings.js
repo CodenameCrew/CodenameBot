@@ -1,8 +1,11 @@
 import { SlashCommandBuilder, ChannelType } from 'discord.js'
 import { config, allChannels } from './config.js'
 import { gh } from './github.js'
+import { codeModes } from './feeds.js'
+import { repoName } from './routes.js'
 
 const fullName = /^[\w.-]+\/[\w.-]+$/
+const readRepo = i => repoName(i.options.getString('name')) ?? i.options.getString('name').trim()
 const forumDefaults = { 'Engine PR': ['Accepted/Merged', 'Rejected'], 'Library-Fork PR': ['Accepted/Merged', 'Rejected'], Issues: ['Closed'] }
 
 const lists = {
@@ -10,8 +13,8 @@ const lists = {
     key: 'repos',
     title: 'Watched repos',
     desc: 'Choose which GitHub owners or repos get watched',
-    option: ['name', 'GitHub owner or owner/repo'],
-    read: i => i.options.getString('name').trim(),
+    option: ['name', 'A GitHub link, owner or owner/repo'],
+    read: readRepo,
     async check(name) {
       if (!/^[\w.-]+(\/[\w.-]+)?$/.test(name)) return 'Use `owner` or `owner/repo`.'
       try {
@@ -25,17 +28,25 @@ const lists = {
     key: 'excludedRepos',
     title: 'Excluded repos',
     desc: 'Choose repos that are skipped even when their owner is watched',
-    option: ['name', 'GitHub owner/repo'],
-    read: i => i.options.getString('name').trim(),
+    option: ['name', 'A GitHub link or owner/repo'],
+    read: readRepo,
     check: name => fullName.test(name) ? undefined : 'Use `owner/repo`.'
   },
   official: {
     key: 'officialRepos',
     title: 'Official repos',
     desc: 'Choose repos whose pull requests count as official',
-    option: ['name', 'GitHub owner/repo'],
-    read: i => i.options.getString('name').trim(),
+    option: ['name', 'A GitHub link or owner/repo'],
+    read: readRepo,
     check: name => fullName.test(name) ? undefined : 'Use `owner/repo`.'
+  },
+  admins: {
+    key: 'admins',
+    title: 'Bot admins',
+    desc: 'Choose who can change every bot setting, with commands and on the panel',
+    option: ['user', 'The user', 'user'],
+    read: i => i.options.getUser('user').id,
+    show: id => `<@${id}>`
   },
   roles: {
     key: 'allowedRoles',
@@ -45,20 +56,12 @@ const lists = {
     read: i => i.options.getRole('role').id,
     show: id => `<@&${id}>`,
     keepOne: true
-  },
-  nocomments: {
-    key: 'noCommentGuilds',
-    title: 'Servers without comment updates',
-    desc: 'Choose servers that never get comment updates',
-    option: ['server', 'Server id, defaults to this server', 'string', false],
-    read: i => i.options.getString('server')?.trim() || i.guildId
   }
 }
 
-const listCommands = Object.entries(lists).map(([name, { desc, option: [optionName, optionDesc, type, required = true] }]) => {
-  const addOption = sub => type === 'role'
-    ? sub.addRoleOption(o => o.setName(optionName).setDescription(optionDesc).setRequired(required))
-    : sub.addStringOption(o => o.setName(optionName).setDescription(optionDesc).setRequired(required))
+const listCommands = Object.entries(lists).map(([name, { desc, option: [optionName, optionDesc, type] }]) => {
+  const adder = { role: 'addRoleOption', user: 'addUserOption' }[type] ?? 'addStringOption'
+  const addOption = sub => sub[adder](o => o.setName(optionName).setDescription(optionDesc).setRequired(true))
   return new SlashCommandBuilder().setName(name).setDescription(desc)
     .addSubcommand(sub => addOption(sub.setName('add').setDescription('Add to the list')))
     .addSubcommand(sub => addOption(sub.setName('remove').setDescription('Remove from the list')))
@@ -72,7 +75,9 @@ const buildsCommand = new SlashCommandBuilder().setName('builds').setDescription
 
 const settingsCommand = new SlashCommandBuilder().setName('settings').setDescription('Change general bot settings')
   .addSubcommand(sub => sub.setName('poll').setDescription('How often GitHub is checked').addIntegerOption(o => o.setName('seconds').setDescription('Seconds between checks').setMinValue(2).setMaxValue(3600).setRequired(true)))
-  .addSubcommand(sub => sub.setName('branch').setDescription('Only watch one branch, leave empty to watch all').addStringOption(o => o.setName('name').setDescription('Branch name')))
+  .addSubcommand(sub => sub.setName('branch').setDescription('Only watch some branches, leave empty to watch all').addStringOption(o => o.setName('name').setDescription('Branch names split by commas')).addStringOption(o => o.setName('repo').setDescription('Only for this repo, defaults to every repo')))
+  .addSubcommand(sub => sub.setName('diffs').setDescription('Show code changes in commits and pull requests').addStringOption(o => o.setName('show').setDescription('Which repos').setRequired(true).addChoices(...Object.entries(codeModes).map(([value, name]) => ({ name, value: value || 'off' })))))
+  .addSubcommand(sub => sub.setName('support').setDescription('Choose the forum support tickets go to, leave empty to turn them off').addChannelOption(o => o.setName('channel').setDescription('The forum channel').addChannelTypes(ChannelType.GuildForum)))
   .addSubcommand(sub => sub.setName('show').setDescription('Show the current settings'))
 
 const forumChannel = o => o.setName('channel').setDescription('The forum channel').addChannelTypes(ChannelType.GuildForum).setRequired(true)
@@ -139,17 +144,37 @@ function settings(interaction) {
     return `GitHub will be checked every ${config.pollSeconds} seconds, starting after the current check.`
   }
   if (sub === 'branch') {
-    config.branch = interaction.options.getString('name')?.trim() ?? ''
-    return config.branch ? `Only the \`${config.branch}\` branch is watched.` : 'All branches are watched.'
+    const names = [...new Set((interaction.options.getString('name') ?? '').split(',').map(name => name.trim()).filter(Boolean))]
+    const typed = interaction.options.getString('repo')
+    const repo = typed ? repoName(typed) : '*'
+    if (!repo || (typed && !repo.includes('/'))) return 'Use a GitHub link or `owner/repo`.'
+    const key = Object.keys(config.branches).find(name => name.toLowerCase() === repo.toLowerCase()) ?? repo
+    delete config.branches[key]
+    if (names.length || (typed && config.branches['*'])) config.branches[key] = names
+    const where = typed ? `\`${repo}\`` : 'every repo without its own branches'
+    return names.length ? `Only watching ${names.map(name => `\`${name}\``).join(', ')} of ${where}.` : `Watching all branches of ${where}.`
+  }
+  if (sub === 'diffs') {
+    const mode = interaction.options.getString('show')
+    config.diffs = mode === 'off' ? '' : mode
+    return `Code changes: ${codeModes[config.diffs].toLowerCase()}.`
+  }
+  if (sub === 'support') {
+    const channel = interaction.options.getChannel('channel')
+    config.support.channel = channel?.id ?? ''
+    return channel ? `Support tickets go to ${channel} now. People open them with \`/support\`.` : 'Support tickets are off.'
   }
   const bug = config.bugSync ?? {}
   return [
     `- Poll: every ${config.pollSeconds || 30}s`,
-    `- Branch: ${config.branch || 'all'}`,
+    `- Branches: ${Object.entries(config.branches).map(([repo, names]) => `${repo === '*' ? 'every repo' : repo}: ${names.join(', ') || 'all'}`).join(' · ') || 'all'}`,
     `- Watched repos: ${config.repos.length}, excluded: ${config.excludedRepos.length}, official: ${config.officialRepos.length}`,
     `- Tracked workflows: ${config.tracked.length}`,
     `- Allowed roles: ${config.allowedRoles.length}`,
+    `- Bot admins: ${config.admins.length}`,
     `- Feed channels: ${allChannels().length}`,
+    `- Code changes: ${codeModes[config.diffs].toLowerCase()}`,
+    `- Support tickets: ${config.support.channel ? `<#${config.support.channel}>` : 'off'}`,
     `- Bug sync: ${bug.publicForum && bug.devForum ? 'on' : 'off'}`
   ].join('\n')
 }

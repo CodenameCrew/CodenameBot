@@ -24,6 +24,7 @@
 <main>
   <img id="hero" src="img/codename-animated.webp" alt="Codename Engine">
   <p class="sub" id="who">Log in with Discord to set up the bot in servers you manage.</p>
+  <p id="notice" hidden></p>
 
   <div id="login">
     <a class="button primary" href="/auth/login"><img src="img/discord.svg" alt=""> Log in with Discord</a>
@@ -34,14 +35,19 @@
   </div>
   <p id="loginMessage" class="bad"></p>
 
-  <select id="serverPick" hidden></select>
+  <div id="serverPick" hidden></div>
+  <button id="install" type="button" class="primary" hidden>Install the GitHub App</button>
   <div id="licenses" class="card" hidden></div>
+  <div id="tracked" class="card" hidden></div>
   <div id="fields" class="card" hidden></div>
+  <div id="todo" class="card" hidden></div>
+  <datalist id="repoNames"></datalist>
   <div id="bar" class="bar" hidden>
     <button id="save" class="primary">Save changes</button>
     <span id="message"></span>
   </div>
 </main>
+<footer><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer>
 <script src="script.js"></script>
 </body>
 </html>
