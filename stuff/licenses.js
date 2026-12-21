@@ -1,8 +1,10 @@
 import crypto from 'crypto'
 import { SlashCommandBuilder, PermissionFlagsBits } from 'discord.js'
 import { load, persist, migrate, flag, flagged } from './db.js'
+import { panelUrl } from './config.js'
                        // frakits            // heroeyad.
 export const owners = ['464025143790927872', '349318484817084416']
+export const claimLimit = 1
 
 const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const day = 86400000
@@ -57,6 +59,23 @@ export function editLicenses(target, changes) {
   return found.length
 }
 
+const claimed = user => Object.entries(keys ?? {}).filter(([, license]) => license.redeemedBy === user && (license.expires ?? Infinity) > Date.now())
+export const canClaim = user => owners.includes(user) || claimed(user).length < claimLimit
+export const spareLicense = user => claimed(user).filter(([, license]) => !license.guild).map(([key, { days }]) => ({ key, days }))[0] ?? null
+
+export function claimKey(text, user, guild) {
+  const license = keyLicense(text)
+  if (!license) throw new Error('that key doesn\'t exist.')
+  if (license.guild) throw new Error(license.guild === guild ? 'ts server already used that key.' : 'that key was already used in another server.')
+  if (license.redeemedBy && license.redeemedBy !== user) throw new Error('someone else already claimed that key.')
+  const ends = guild ? until(guild) : 0
+  if (ends === Infinity) throw new Error('ts server already has a license that never runs out.')
+  if (!license.redeemedBy && !canClaim(user)) throw new Error(`you can only have ${claimLimit} license for now, and you already claimed one.`)
+  if (!license.redeemedBy) Object.assign(license, { redeemedBy: user, redeemed: Date.now() })
+  if (guild) Object.assign(license, { guild, expires: license.days ? Math.max(ends, Date.now()) + license.days * day : null })
+  saveLicenses()
+}
+
 const details = ([key, { days, note = '', buyer = '', by = '', made = null, redeemedBy = '', redeemed = null, expires = null }]) => ({ key, days, note, buyer, by, made, redeemedBy, redeemed, expires })
 export const licensesOf = guildId => Object.entries(keys ?? {}).filter(([, license]) => license.guild === guildId).map(details)
 
@@ -68,11 +87,11 @@ export function licenseList() {
 }
 
 const who = id => /^\d{17,20}$/.test(id) ? `<@${id}>` : id
-export const licenseFacts = ({ note, buyer, by, redeemedBy }) => [note && `for ${note}`, buyer && `paid by ${who(buyer)}`, by && (by === 'panel' ? 'made on the panel' : `made by ${who(by)}`), redeemedBy && `redeemed by ${who(redeemedBy)}`].filter(Boolean).join(', ')
+export const licenseFacts = ({ note, buyer, by, redeemedBy }) => [note && `for ${note}`, buyer && `paid by ${who(buyer)}`, by && (by === 'panel' ? 'made on the panel' : `made by ${who(by)}`), redeemedBy && `claimed by ${who(redeemedBy)}`].filter(Boolean).join(', ')
 
 export function licenseStatus(guildId) {
   const ends = until(guildId)
-  const redeem = 'ermmm ask the bot owners for a key, then use `/license redeem`.'
+  const redeem = `ermmm ask the bot owners for a key, then use \`/license redeem\` or claim it on <${panelUrl}>.`
   if (!ends) return `ts server has no license. ${redeem}`
   return `ts server's license ${when(ends)}.${ends > Date.now() ? '' : ` ${redeem}`}`
 }
@@ -87,16 +106,11 @@ export function startLicenses(client) {
 
 function redeem(interaction, owner) {
   if (!owner && !interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) return 'You need the Manage Server permission to redeem a key.'
-  const license = keyLicense(interaction.options.getString('key'))
-  if (!license) return 'that key doesn\'t exist.'
-  if (license.guild) return license.guild === interaction.guildId ? 'ts server already used that key.' : 'that key was already used in another server.'
-  const ends = until(interaction.guildId)
-  if (ends === Infinity) return 'ts server already has a license that never runs out.'
-  license.guild = interaction.guildId
-  license.redeemedBy = interaction.user.id
-  license.redeemed = Date.now()
-  license.expires = license.days ? Math.max(ends, Date.now()) + license.days * day : null
-  saveLicenses()
+  try {
+    claimKey(interaction.options.getString('key'), interaction.user.id, interaction.guildId)
+  } catch (err) {
+    return err.message
+  }
   return `key redeemed !! ${licenseStatus(interaction.guildId)}`
 }
 

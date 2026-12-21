@@ -122,9 +122,13 @@ body:has(#login:not([hidden])) .sub,
   margin: 0 auto
 }
 
-#login > a.button {
+#login > a.primary {
   font-size: 1.2em;
   padding: 12px 28px
+}
+
+#login .hint {
+  margin: 0
 }
 
 #passwordLogin {
@@ -250,8 +254,119 @@ textarea {
 }
 
 #licenses,
-#tracked {
+#tracked,
+#setup {
   margin-bottom: 20px
+}
+
+.steps {
+  display: grid;
+  gap: 18px;
+  margin: 12px 0 6px;
+  padding: 0;
+  list-style: none
+}
+
+.steps + .add {
+  margin-top: 14px
+}
+
+.step {
+  display: flex;
+  gap: 14px
+}
+
+.step.later {
+  opacity: .5
+}
+
+.step-number {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--list);
+  border: 2px solid rgb(205 185 211 / .35)
+}
+
+.step.now .step-number {
+  background: var(--secondary);
+  border-color: var(--primary)
+}
+
+.step.done .step-number,
+.step.done h3 {
+  color: var(--muted)
+}
+
+.step.done h3 {
+  text-decoration: line-through
+}
+
+.step-body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 4px
+}
+
+.step h3 {
+  margin: 0;
+  font-size: 1.1em;
+  font-weight: 400
+}
+
+.step p {
+  margin: 4px 0 8px;
+  color: var(--muted);
+  font: 14px/1.5 var(--plain);
+  text-shadow: none;
+  overflow-wrap: anywhere
+}
+
+.step .big {
+  margin-bottom: 8px;
+  padding: 10px 24px;
+  font-size: 1.1em
+}
+
+.step .hint {
+  display: block;
+  margin-top: 4px
+}
+
+.step .hint:empty {
+  display: none
+}
+
+.step-fields {
+  display: grid;
+  gap: 10px;
+  justify-items: start
+}
+
+.step-field {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  font: 14px/1.4 var(--plain);
+  text-shadow: none
+}
+
+.link {
+  padding: 0;
+  color: var(--muted);
+  font: 13px/1.4 var(--plain);
+  text-shadow: none;
+  text-decoration: underline;
+  background: none;
+  border: 0
+}
+
+button:disabled {
+  opacity: .6;
+  cursor: default
 }
 
 #todo {
@@ -316,6 +431,22 @@ textarea {
 
 #serverPick .menu [aria-selected=true] {
   background: rgb(178 101 189 / .25)
+}
+
+.menu-add {
+  display: block;
+  padding: 10px 12px;
+  color: var(--muted);
+  font: 14px/1.4 var(--plain);
+  text-shadow: none;
+  text-decoration: none;
+  border-top: 1px solid rgb(205 185 211 / .15)
+}
+
+.menu-add:hover,
+.menu-add:focus {
+  outline: none;
+  color: var(--text)
 }
 
 .icon {

@@ -12,6 +12,7 @@ const fields = document.getElementById('fields')
 const bar = document.getElementById('bar')
 const message = document.getElementById('message')
 const install = document.getElementById('install')
+const setup = document.getElementById('setup')
 const notice = document.getElementById('notice')
 const intro = who.textContent
 let password = sessionStorage.getItem('panelPassword')
@@ -26,6 +27,11 @@ let homeIcon = null
 let name = null
 let serverId = ''
 let servers = []
+let account = {}
+let server = null
+let joining = ''
+let joinTimer = null
+const showAll = new Set()
 let todoInfo = null
 let trackedTimer = null
 const openChannels = new Set()
@@ -135,6 +141,7 @@ function shorten(text) {
   return path.split('/').filter(Boolean).slice(0, 2).join('/').replace(/\.git$/i, '') || text
 }
 
+const tokenLink = `https://github.com/settings/personal-access-tokens/new?${new URLSearchParams({ name: 'Codename Bot', description: 'Lets the Codename Engine Discord bot read your repos', expires_in: 366, contents: 'read', issues: 'read', pull_requests: 'read', actions: 'read' })}`
 const sameName = (a, b) => a.toLowerCase() === b.toLowerCase()
 
 function ago(time) {
@@ -249,6 +256,7 @@ function suggestRepos(names) {
 }
 
 const everything = () => Object.keys(updates)
+const byCategory = channels => [...Map.groupBy(channels, channel => channel.category)].map(([category, group]) => el('optgroup', { label: category || 'No category' }, group.map(channel => el('option', { value: channel.id, textContent: `#${channel.name}` }))))
 
 function repoChoices(channels) {
   const used = Object.values(channels).flatMap(Object.keys)
@@ -297,7 +305,7 @@ function channelEditor(channels) {
     const pickChannel = el('select')
     const fill = () => {
       const options = (discord?.servers.find(({ id }) => id === pickServer.value)?.channels ?? []).filter(channel => channel.kind === 'text' && !channels[channel.id])
-      pickChannel.replaceChildren(el('option', { value: '', textContent: '+ Add a channel' }), ...[...Map.groupBy(options, channel => channel.category)].map(([category, group]) => el('optgroup', { label: category || 'No category' }, group.map(channel => el('option', { value: channel.id, textContent: `#${channel.name}` })))))
+      pickChannel.replaceChildren(el('option', { value: '', textContent: '+ Add a channel' }), ...byCategory(options))
     }
     pickServer.oninput = pickChannel.oninput = e => e.stopPropagation()
     pickServer.onchange = fill
@@ -376,6 +384,7 @@ async function loadConfig() {
   const [res, discordRes] = await Promise.all([api('/api/config'), api('/api/discord')])
   if (!res.ok) throw new Error(`Loading failed (${res.status}).`)
   serverId = ''
+  server = null
   install.hidden = true
   version = res.headers.get('x-config-version')
   data = await res.json()
@@ -387,20 +396,228 @@ async function loadConfig() {
 
 function showServer(body) {
   serverId = body.id
+  server = body
   data = body.feeds
   discord = { names: {}, servers: [{ id: body.id, name: body.name, channels: body.channels }] }
   const broken = Object.entries(body.problems).map(([repo, text]) => ` Problem with ${repo}: ${text}`).join('')
   const github = body.installed ? `The GitHub App is installed on @${body.login}.` : body.login ? `Its GitHub token is from @${body.login}.` : 'It isn\'t connected to GitHub yet.'
-  who.textContent = `${loggedIn()}. ${body.name}'s license ${ends(body.ends)}. ${github}${broken} Pick your repos and which channels get their updates, saved changes apply right away.`
-  install.hidden = !body.canInstall
+  who.textContent = `${loggedIn()}. ${body.name}'s license ${ends(body.ends)}. ${github}${broken} ${ready() ? 'Pick your repos and which channels get their updates, saved changes apply right away.' : 'Follow the steps below to finish setting it up.'}`
+  install.hidden = !body.canInstall || !body.connected
+}
+
+const watches = () => data.repos.length > 0
+const posts = () => Object.keys(data.channels).length > 0 || Object.values(data.threads).some(Boolean)
+const ready = () => server.connected && watches() && posts()
+const simple = () => !!server && !server.connected && !watches() && !posts() && !showAll.has(serverId)
+
+function openUnlicensed({ id, name, ends: ended }) {
+  serverId = id
+  server = data = discord = null
+  install.hidden = true
+  who.textContent = `${loggedIn()}. ${name} ${ended ? `had a license, it ${ends(ended)}` : 'doesn\'t have a license yet'}. Follow the steps below to get it running.`
+  return true
+}
+
+function openNothing() {
+  serverId = ''
+  server = data = discord = null
+  install.hidden = true
+  who.textContent = `${loggedIn()}. Follow these steps and the bot starts posting your GitHub updates.`
+  return true
 }
 
 async function loadServer(id) {
+  const known = servers.find(item => item.id === id)
+  if (known && !known.licensed) return openUnlicensed(known)
   const res = await api(`/api/servers/${id}`)
   const body = await res.json()
   if (!res.ok) throw new Error(body.error)
   showServer(body)
   return true
+}
+
+const hintLine = () => {
+  const hint = el('small', { className: 'hint' })
+  const tell = (text, tone = '') => {
+    hint.textContent = text
+    hint.className = `hint ${tone}`
+  }
+  return { hint, tell }
+}
+
+function stepForm(inputs, button, work, className = 'inline') {
+  const { hint, tell } = hintLine()
+  const submit = el('button', { className: 'primary', textContent: button })
+  return el('form', {
+    onsubmit: async e => {
+      e.preventDefault()
+      submit.disabled = true
+      tell('One moment...')
+      try {
+        await work()
+      } catch (err) {
+        tell(err.message, 'bad')
+      }
+      submit.disabled = false
+    }
+  }, [el('div', { className }, [...inputs, submit]), hint])
+}
+
+async function loadAccount() {
+  const res = await api('/api/me')
+  if (res.ok) account = await res.json()
+}
+
+async function claim(key, id) {
+  const res = await api('/api/claim', 'POST', { key, server: id })
+  if (!res.ok) throw new Error((await res.json()).error)
+  await Promise.all([loadAccount(), loadServers()])
+  if (id) await loadServer(id)
+  tellTop('')
+  draw()
+}
+
+async function saveServer(changes) {
+  const res = await api(`/api/servers/${serverId}`, 'POST', { ...data, ...changes })
+  const body = await res.json()
+  if (!res.ok) throw new Error(body.error)
+  await saveTodo()
+  showServer(body)
+  unsaved = false
+  say('')
+  tellTop('')
+  draw()
+}
+
+function inviteStep(current) {
+  const text = current ? `The bot is in ${current.name}.` : joining ? 'The bot is joining your server, hang on...' : 'Pick a server you manage on Discord, then you get sent right back here. Nothing can be set up before the bot is in a server.'
+  const again = current && account.discord && !current.licensed
+  return [
+    el('p', { textContent: text }),
+    ...(current ? [] : [el('a', { className: 'button primary big', href: '/invite' }, [el('img', { src: 'img/discord.svg', alt: '' }), 'Add the bot to your server'])]),
+    ...(again ? [el('p', {}, [el('a', { href: '/invite', textContent: 'Wrong server? Add it to another one' })])] : [])
+  ]
+}
+
+function licenseStep(current) {
+  if (current?.licensed) return [el('p', { textContent: `${current.name}'s license ${ends(current.ends)}.` })]
+  if (account.license) {
+    const { key, days } = account.license
+    const lasts = days ? `lasts ${days} day${days === 1 ? '' : 's'}` : 'never runs out'
+    if (!current) return [el('p', { textContent: `It's yours! Your license ${lasts}. Add the bot to your server to use it.` })]
+    return [
+      el('p', { textContent: `Your license ${lasts}. It stays with the server you use it in, so make sure it's the right one.` }),
+      stepForm([], `Use it in ${current.name}`, () => claim(key, current.id))
+    ]
+  }
+  if (!account.canClaim) return [el('p', { textContent: 'You already used your license in another server. It\'s one per person for now.' })]
+  const input = el('input', { type: 'text', required: true, spellcheck: false, autocomplete: 'off', placeholder: 'XXXXX-XXXXX-XXXXX-XXXXX', ariaLabel: 'License key' })
+  return [
+    el('p', { textContent: current ? `Paste your key to use it in ${current.name}. It stays with that server, and it's one per person for now.` : 'Got a key? Claim it now so nobody else can take it. It\'s one per person for now.' }),
+    stepForm([input], 'Claim', () => claim(input.value, current?.id ?? ''))
+  ]
+}
+
+function githubStep() {
+  if (server.connected) return [el('p', { textContent: `Connected to @${server.login}.` })]
+  const input = el('input', { type: 'password', required: true, autocomplete: 'off', placeholder: 'Paste a GitHub token', ariaLabel: 'GitHub token' })
+  const { hint, tell } = hintLine()
+  const app = server.canInstall ? [
+    el('p', { textContent: 'Install the GitHub App and pick which repos the bot can see. You get sent back here after.' }),
+    el('button', { type: 'button', className: 'primary big', textContent: 'Install the GitHub App', onclick: () => openInstall().catch(err => tell(err.message, 'bad')) }),
+    hint
+  ] : []
+  return [
+    ...app,
+    el('p', {}, [app.length ? 'Or use a token instead. ' : 'The bot needs a token to read your repos. ', el('a', { href: tokenLink, target: '_blank', rel: 'noopener', textContent: 'Make one on GitHub' }), ', pick your repos there, then paste it here. The link already has the right permissions, all read only.']),
+    stepForm([input], 'Connect', () => saveServer({ token: input.value }))
+  ]
+}
+
+function postStep() {
+  let repo = ''
+  const { hint, tell } = hintLine()
+  const channel = el('select', { required: true, onchange: () => tell(server.blocked.includes(channel.value) ? 'The bot can\'t post there yet. Give it View Channel and Send Messages in that channel.' : '', 'warn') }, [el('option', { value: '', textContent: 'Pick a channel' }), ...byCategory(discord.servers[0].channels.filter(item => item.kind === 'text'))])
+  const label = (text, field) => el('div', { className: 'step-field' }, [el('span', { textContent: text }), field])
+  return [
+    el('p', { textContent: watches() ? `Watching ${data.repos.join(', ')}. Pick where the updates go.` : 'Pick a repo and where its updates go. You can add more and choose what gets posted after.' }),
+    stepForm([
+      ...(watches() ? [] : [label('Repo', repoField('', value => repo = value, 'owner'))]),
+      ...(posts() ? [] : [label('Channel', el('div', { className: 'text' }, [channel, hint]))])
+    ], 'Start posting', async () => {
+      if (!watches() && !repo) throw new Error('Pick a repo first.')
+      const names = repo || data.repos.join(', ')
+      const where = channel.selectedOptions[0].textContent
+      const added = channel.value
+      await saveServer({ repos: repo ? [...data.repos, repo] : data.repos, channels: added ? { ...data.channels, [added]: { '*': everything() } } : data.channels })
+      tellTop(`All set! New updates from ${names} get posted${added ? ` in ${where}` : ''} from now on. Everything below is optional.`)
+    }, 'step-fields')
+  ]
+}
+
+function drawSetup() {
+  const current = servers.find(item => item.id === serverId)
+  const nothing = !serverId && !canConfig
+  setup.hidden = !nothing && (!current || (!!server && ready()))
+  if (setup.hidden) return
+  const licensedNow = !!current?.licensed
+  const steps = [
+    ['Add the bot to your server', current ? 'done' : 'now', () => inviteStep(current)],
+    ['Claim your license', licensedNow ? 'done' : 'now', () => licenseStep(current)],
+    ['Connect GitHub', !licensedNow ? 'later' : server.connected ? 'done' : 'now', githubStep],
+    ['Pick a repo and a channel', !licensedNow || !server.connected ? 'later' : 'now', postStep]
+  ]
+  setup.replaceChildren(
+    el('h2', { textContent: current ? `Set up ${current.name}` : 'Set up the bot' }),
+    el('ol', { className: 'steps' }, steps.map(([title, state, content], i) => el('li', { className: `step ${state}` }, [
+      el('span', { className: 'step-number', textContent: i + 1 }),
+      el('div', { className: 'step-body' }, [el('h3', { textContent: title }), ...(state === 'later' ? [] : content())])
+    ]))),
+    ...(simple() ? [el('button', { type: 'button', className: 'add', textContent: 'Show every setting', onclick: () => { showAll.add(serverId); draw() } })] : [])
+  )
+}
+
+function draw() {
+  tracked.hidden = todo.hidden = true
+  clearInterval(trackedTimer)
+  licenses.hidden = !owner || !!serverId
+  fields.hidden = bar.hidden = !data || simple()
+  drawPicker()
+  drawSetup()
+  watchJoin()
+  if (!data) return
+  if (!simple()) drawFields()
+  loadTodo()
+}
+
+function tellTop(text, tone = 'good') {
+  notice.textContent = text
+  notice.className = tone
+  notice.hidden = !text
+}
+
+function watchJoin() {
+  clearInterval(joinTimer)
+  const seen = servers.some(item => item.id === joining)
+  if (seen || homeId === joining) joining = ''
+  if (!account.discord || (!joining && (servers.length || canConfig))) return
+  let tries = 0
+  joinTimer = setInterval(async () => {
+    if (document.hidden || unsaved) return
+    if (joining && ++tries > 20) {
+      joining = ''
+      return draw()
+    }
+    try {
+      await loadServers()
+      const found = servers.find(item => item.id === joining) ?? (serverId || canConfig ? null : servers[0])
+      if (!found) return
+      clearInterval(joinTimer)
+      await loadServer(found.id)
+      tellTop(`The bot joined ${found.name}!`)
+      draw()
+    } catch {}
+  }, 3000)
 }
 
 function drawFields() {
@@ -507,9 +724,11 @@ async function loadTodo() {
   todoInfo = null
   const res = await api(`/api/servers/${from || homeId}/todo`).catch(() => null)
   if (!res?.ok || from !== serverId) return
-  todoInfo = await res.json()
+  const info = await res.json()
+  if (from !== serverId || (simple() && !info.todo.on)) return
+  todoInfo = info
   drawTodo()
-  todo.hidden = false
+  todo.hidden = bar.hidden = false
 }
 
 async function saveTodo() {
@@ -522,12 +741,13 @@ async function saveTodo() {
 }
 
 function drawPicker() {
-  const options = [...(canConfig ? [{ id: '', name: home ?? 'All bot settings', icon: homeIcon, note: home ? 'all bot settings' : '' }] : []), ...servers]
-  serverPick.hidden = options.length < 2
+  const options = [...(canConfig ? [{ id: '', name: home ?? 'All bot settings', icon: homeIcon, note: home ? 'all bot settings' : '' }] : []), ...servers.map(item => ({ ...item, note: item.licensed ? '' : 'no license' }))]
+  serverPick.hidden = options.length < (account.discord ? 1 : 2)
   if (serverPick.hidden) return
   const inside = ({ name, icon, note }) => [badge(name, icon), el('span', { className: 'pick-name', textContent: name }), ...(note ? [el('small', { className: 'hint', textContent: note })] : [])]
   const current = options.find(option => option.id === serverId) ?? options[0]
   const menu = el('div', { className: 'menu', hidden: true, role: 'listbox' }, options.map(option => el('button', { type: 'button', role: 'option', ariaSelected: String(option === current), onclick: () => pickServer(option.id) }, inside(option))))
+  if (account.discord) menu.append(el('a', { className: 'menu-add', href: '/invite', textContent: '+ Add the bot to another server' }))
   const button = el('button', { type: 'button', className: 'pick-button', ariaHasPopup: 'listbox', ariaExpanded: 'false', onclick: () => toggle(menu.hidden) }, inside(current))
   const toggle = open => {
     menu.hidden = !open
@@ -561,13 +781,12 @@ async function pickServer(id) {
     await (id ? loadServer(id) : loadConfig())
     unsaved = false
     say('')
-    tracked.hidden = todo.hidden = true
-    drawFields()
-    loadTodo()
+    tellTop('')
+    draw()
   } catch (err) {
     say(err.message, 'bad')
+    drawPicker()
   }
-  drawPicker()
 }
 
 async function loadServers() {
@@ -597,7 +816,7 @@ async function loadLicenses(made = []) {
     ['For', note],
     ['Paid by', buyer && person(buyer)],
     ['Made by', by && `${by === 'panel' ? 'the panel password' : person(by)}${on(made)}`],
-    ['Redeemed by', redeemedBy && `${person(redeemedBy)}${on(redeemed)}`]
+    ['Claimed by', redeemedBy && `${person(redeemedBy)}${on(redeemed)}`]
   ].filter(([, text]) => text)
   const licenseBox = license => {
     const box = el('div', { className: 'license' })
@@ -664,7 +883,6 @@ async function loadLicenses(made = []) {
 
 async function load(quiet = false) {
   loginMessage.textContent = ''
-  let shown
   try {
     const res = await api('/api/me')
     const body = await res.json()
@@ -673,6 +891,7 @@ async function load(quiet = false) {
       if (!quiet) loginMessage.textContent = body.error
       return
     }
+    account = body
     owner = body.owner
     admin = body.admin
     canConfig = body.config
@@ -681,9 +900,10 @@ async function load(quiet = false) {
     homeIcon = body.icon
     name = body.name
     await loadServers()
-    if (canConfig) shown = await loadConfig()
-    else if (servers.length) shown = await loadServer(servers[0].id)
-    else who.textContent = `${loggedIn()}, but none of your servers can be set up here. You need Manage Server in a server that has the bot and a license. Use /invite to add the bot, then ask the bot owners for a key and run /license redeem.`
+    const first = servers.find(item => item.id === joining) ?? (canConfig ? null : servers.find(item => item.licensed) ?? servers[0])
+    if (first) await loadServer(first.id)
+    else if (canConfig) await loadConfig()
+    else openNothing()
   } catch (err) {
     loginMessage.textContent = err.message
     return
@@ -691,12 +911,7 @@ async function load(quiet = false) {
   if (password) sessionStorage.setItem('panelPassword', password)
   login.hidden = loginMessage.hidden = hero.hidden = true
   logoutButton.hidden = false
-  licenses.hidden = !owner || !!serverId
-  fields.hidden = bar.hidden = !shown
-  if (!shown) return
-  drawPicker()
-  drawFields()
-  loadTodo()
+  draw()
 }
 
 async function logout(text = '') {
@@ -706,11 +921,19 @@ async function logout(text = '') {
   unsaved = false
   login.hidden = loginMessage.hidden = hero.hidden = false
   clearInterval(trackedTimer)
-  fields.hidden = bar.hidden = licenses.hidden = tracked.hidden = todo.hidden = serverPick.hidden = logoutButton.hidden = install.hidden = notice.hidden = true
+  clearInterval(joinTimer)
+  showAll.clear()
+  setup.hidden = fields.hidden = bar.hidden = licenses.hidden = tracked.hidden = todo.hidden = serverPick.hidden = logoutButton.hidden = install.hidden = notice.hidden = true
   loginMessage.textContent = text
   who.textContent = intro
   document.getElementById('password').value = ''
   say('')
+}
+
+document.getElementById('passwordLink').onclick = e => {
+  e.target.hidden = true
+  document.getElementById('passwordLogin').hidden = false
+  document.getElementById('password').focus()
 }
 
 document.getElementById('passwordLogin').onsubmit = e => {
@@ -725,14 +948,16 @@ logoutButton.onclick = () => {
   if (!unsaved || confirm('You have unsaved changes. Log out anyway?')) logout()
 }
 
-install.onclick = async () => {
+async function openInstall() {
   if (unsaved && !confirm('You have unsaved changes. Go to GitHub anyway?')) return
   const res = await api(`/api/servers/${serverId}/install`, 'POST')
   const body = await res.json()
-  if (!res.ok) return say(body.error, 'bad')
+  if (!res.ok) throw new Error(body.error)
   unsaved = false
   location.href = body.url
 }
+
+install.onclick = () => openInstall().catch(err => say(err.message, 'bad'))
 
 document.getElementById('save').onclick = async () => {
   say('Saving...')
@@ -748,7 +973,8 @@ document.getElementById('save').onclick = async () => {
     }
     await saveTodo()
     unsaved = false
-    drawFields()
+    if (!simple()) drawFields()
+    drawSetup()
     say('Saved, the bot is using it now.', 'good')
   } catch (err) {
     say(`Couldn't save: ${err.message}`, 'bad')
@@ -762,12 +988,11 @@ addEventListener('beforeunload', e => {
 const params = new URLSearchParams(location.search)
 const loginError = params.get('error')
 const done = params.get('notice')
+joining = params.get('server') ?? ''
+const invited = joining
 history.replaceState(null, '', '/')
 load(true).then(() => {
   if (loginError && !login.hidden) loginMessage.textContent = loginError
-  else if (loginError || done) {
-    notice.textContent = loginError || done
-    notice.className = loginError ? 'bad' : 'good'
-    notice.hidden = false
-  }
+  else if (loginError || done) tellTop(loginError || done, loginError ? 'bad' : 'good')
+  else if (invited && invited === serverId) tellTop(`The bot is in ${servers.find(item => item.id === serverId).name} now!`)
 })

@@ -23,12 +23,15 @@
 
 <main>
   <img id="hero" src="img/codename-animated.webp" alt="Codename Engine">
-  <p class="sub" id="who">Log in with Discord to set up the bot in servers you manage.</p>
+  <p class="sub" id="who">Get your GitHub commits, pull requests and issues posted in your Discord server. Add the bot first, then set it up here.</p>
   <p id="notice" hidden></p>
 
   <div id="login">
-    <a class="button primary" href="/auth/login"><img src="img/discord.svg" alt=""> Log in with Discord</a>
-    <form id="passwordLogin">
+    <a class="button primary" href="/invite"><img src="img/discord.svg" alt=""> Add the bot to your server</a>
+    <a class="button" href="/auth/login">Log in with Discord</a>
+    <p class="hint">Got a license key? Log in and claim it here.</p>
+    <button id="passwordLink" type="button" class="link">Use the panel password</button>
+    <form id="passwordLogin" hidden>
       <input type="password" id="password" placeholder="Panel password" autocomplete="current-password" required>
       <button>Unlock</button>
     </form>
@@ -36,6 +39,7 @@
   <p id="loginMessage" class="bad"></p>
 
   <div id="serverPick" hidden></div>
+  <div id="setup" class="card" hidden></div>
   <button id="install" type="button" class="primary" hidden>Install the GitHub App</button>
   <div id="licenses" class="card" hidden></div>
   <div id="tracked" class="card" hidden></div>

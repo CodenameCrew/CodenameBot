@@ -36,7 +36,8 @@ export let tracked = config.tracked
 export const dryRun = !!process.env.DRY_RUN
 export const homeGuild = '1572256239092629517'
 export const panelUrl = (process.env.PANEL_URL || 'https://bot.codename-engine.com').replace(/\/+$/, '')
-export const inviteUrl = clientId => `https://discord.com/oauth2/authorize?client_id=${clientId}&scope=bot+applications.commands&permissions=292058131456`
+export const invitePermissions = '292058131456'
+export const inviteUrl = clientId => `https://discord.com/oauth2/authorize?client_id=${clientId}&scope=bot+applications.commands&permissions=${invitePermissions}`
 export let allowedRoles = config.allowedRoles
 
 // the panel swaps in new arrays, so the shortcuts above have to follow

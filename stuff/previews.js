@@ -123,15 +123,17 @@ const repoOption = o => o.setName('repo').setDescription('owner/repo, defaults t
 export const lookupCommand = new SlashCommandBuilder().setName('lookup').setDescription('Show a pull request, issue or commit from GitHub')
   .addSubcommand(sub => sub.setName('pr').setDescription('Show a pull request').addIntegerOption(o => o.setName('number').setDescription('The pull request number').setRequired(true).setMinValue(1)).addStringOption(repoOption))
   .addSubcommand(sub => sub.setName('issue').setDescription('Show an issue').addIntegerOption(o => o.setName('number').setDescription('The issue number').setRequired(true).setMinValue(1)).addStringOption(repoOption))
-  .addSubcommand(sub => sub.setName('commit').setDescription('Show a commit').addStringOption(o => o.setName('sha').setDescription('The commit hash').setRequired(true)).addStringOption(repoOption))
+  .addSubcommand(sub => sub.setName('commit').setDescription('Show a commit').addStringOption(o => o.setName('sha').setDescription('The commit hash or link').setRequired(true)).addStringOption(repoOption))
 
 export async function lookup(interaction) {
   const sub = interaction.options.getSubcommand()
   const typed = interaction.options.getString('repo')?.trim()
-  const repo = typed ? repoName(typed) : guildRepos(interaction.guildId)[0]
+  const hash = interaction.options.getString('sha')?.trim()
+  const link = hash?.match(/github\.com\/([\w.-]+\/[\w.-]+)\/commit\/([0-9a-f]+)/i)
+  const repo = link ? link[1] : typed ? repoName(typed) : guildRepos(interaction.guildId)[0]
   if (!repo?.includes('/')) return 'Pick a repo with the `repo` option, like CodenameCrew/CodenameEngine.'
-  const sha = interaction.options.getString('sha')?.trim()
-  if (sub === 'commit' && !/^[0-9a-f]{4,40}$/i.test(sha)) return 'That doesn\'t look like a commit hash.'
+  const sha = link ? link[2] : hash
+  if (sub === 'commit' && !/^[0-9a-f]{4,40}$/i.test(sha)) return 'That doesn\'t look like a commit hash or link.'
   const opened = await openRepo(interaction.guildId, repo)
   const number = interaction.options.getInteger('number')
   const card = sub === 'commit' ? await commitCard(opened, sha) : sub === 'pr' ? await pullCard(opened, number) : await issueCard(opened, number)

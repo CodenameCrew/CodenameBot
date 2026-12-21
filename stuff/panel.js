@@ -3,10 +3,10 @@ import crypto from 'crypto'
 import { fileURLToPath } from 'url'
 import express from 'express'
 import { ChannelType, PermissionFlagsBits, PermissionsBitField } from 'discord.js'
-import { config, applyConfig, saveConfig, oldConfig, panelUrl, inviteUrl, homeGuild, store } from './config.js'
+import { config, applyConfig, saveConfig, oldConfig, panelUrl, inviteUrl, invitePermissions, homeGuild, store } from './config.js'
 import { ctx } from './ctx.js'
-import { owners, licensed, until, makeKeys, revokeLicenses, editLicenses, licenseList } from './licenses.js'
-import { feeds, feedOf, forumKinds, codeModes, failing, explain, repoLimit, saveFeeds, setRepos, tokenLogin, findRepo, problems, connected, feedToken, linkInstallation, dropInstallation, startDigest } from './feeds.js'
+import { owners, licensed, until, makeKeys, revokeLicenses, editLicenses, licenseList, claimKey, canClaim, spareLicense } from './licenses.js'
+import { feeds, feedOf, forumKinds, codeModes, failing, explain, repoLimit, saveFeeds, setRepos, tokenLogin, findRepo, problems, connected, feedToken, linkInstallation, dropInstallation, startDigest, canSend } from './feeds.js'
 import { appReady, begin, installUrl, finish, verifyWebhook } from './app.js'
 import { prepareForums } from './forums.js'
 import { wake, ownedRepos, homeRepos, seen } from './poll.js'
@@ -69,7 +69,9 @@ function serverInfo(guild) {
     ends: until(guild.id),
     login: feed?.login ?? null,
     installed: !!feed?.installation,
+    connected: connected(feed),
     canInstall: appReady(),
+    blocked: [...guild.channels.cache.values()].filter(channel => pickable[channel.type] === 'text' && canSend(channel, { client: ctx.client })).map(channel => channel.id),
     problems: problems(feed),
     channels: [...guildChannels(guild), ...guildRoles(guild)],
     feeds: {
@@ -123,13 +125,14 @@ async function discordApi(path, options) {
   return body
 }
 
-async function managedGuild(req, guildId) {
+async function ownGuild(req, guildId) {
   const guild = ctx.client.guilds.cache.get(guildId)
-  if (!guild || !licensed(guildId)) return
-  if (req.admin) return guild
+  if (!guild || req.admin) return guild
   const member = await guild.members.fetch({ user: req.session.userId, force: true }).catch(() => null)
   if (member?.permissions.has(PermissionFlagsBits.ManageGuild)) return guild
 }
+
+const managedGuild = async (req, guildId) => licensed(guildId) ? ownGuild(req, guildId) : undefined
 
 const managesHome = async req => !!req.session?.guilds.includes(homeGuild) && !!ctx.client?.isReady() && !!await managedGuild(req, homeGuild)
 
@@ -182,23 +185,28 @@ export function startPanel() {
 
   const app = express()
 
+  const authorize = (res, params) => {
+    const state = crypto.randomBytes(16).toString('hex')
+    res.cookie('oauthState', state, { ...cookieOptions, maxAge: 1800000 })
+    res.redirect(`https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: ctx.client.application.id, response_type: 'code', redirect_uri: redirectUri, state, ...params })}`)
+  }
+
   app.get('/invite', (req, res) => {
     const clientId = ctx.client?.application?.id
     if (!clientId) return res.redirect(`/?error=${encodeURIComponent('The bot is still starting, try the invite link again in a moment.')}`)
-    res.redirect(inviteUrl(clientId))
+    if (!process.env.DISCORD_CLIENT_SECRET) return res.redirect(inviteUrl(clientId))
+    authorize(res, { scope: 'bot applications.commands identify guilds', permissions: invitePermissions })
   })
 
   app.get('/auth/login', (req, res) => {
-    const clientId = ctx.client?.application?.id
-    if (!clientId || !process.env.DISCORD_CLIENT_SECRET) return res.redirect(`/?error=${encodeURIComponent('Discord login isn\'t set up yet.')}`)
-    const state = crypto.randomBytes(16).toString('hex')
-    res.cookie('oauthState', state, { ...cookieOptions, maxAge: 600000 })
-    res.redirect(`https://discord.com/oauth2/authorize?${new URLSearchParams({ client_id: clientId, response_type: 'code', redirect_uri: redirectUri, scope: 'identify guilds', state, prompt: 'none' })}`)
+    if (!ctx.client?.application?.id || !process.env.DISCORD_CLIENT_SECRET) return res.redirect(`/?error=${encodeURIComponent('Discord login isn\'t set up yet.')}`)
+    authorize(res, { scope: 'identify guilds', prompt: 'none' })
   })
 
   app.get('/auth/callback', async (req, res) => {
     const fail = text => res.clearCookie('oauthState', cookieOptions).redirect(`/?error=${encodeURIComponent(text)}`)
-    const { code, state } = req.query
+    const { code, state, error, guild_id: invited } = req.query
+    if (error === 'access_denied' && state === cookies(req).oauthState) return fail('You cancelled it on Discord, nothing was changed.')
     if (typeof code !== 'string' || typeof state !== 'string' || state !== cookies(req).oauthState) return fail('Discord login failed, try again.')
     try {
       const token = await discordApi('/oauth2/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, client_id: ctx.client.application.id, client_secret: process.env.DISCORD_CLIENT_SECRET }) })
@@ -212,7 +220,7 @@ export function startPanel() {
         guilds: guilds.filter(guild => guild.owner || new PermissionsBitField(BigInt(guild.permissions)).has(PermissionFlagsBits.ManageGuild)).map(guild => guild.id),
         expires: Date.now() + week
       })
-      res.clearCookie('oauthState', cookieOptions).cookie('session', id, { ...cookieOptions, maxAge: week }).redirect('/')
+      res.clearCookie('oauthState', cookieOptions).cookie('session', id, { ...cookieOptions, maxAge: week }).redirect(/^\d{17,20}$/.test(invited) ? `/?server=${invited}` : '/')
     } catch (err) {
       fail(`Discord login failed: ${err.message}`)
     }
@@ -224,14 +232,14 @@ export function startPanel() {
   })
 
   app.get('/github/callback', async (req, res) => {
-    const go = (key, text) => res.redirect(`/?${key}=${encodeURIComponent(text)}`)
+    const go = (key, text, server) => res.redirect(`/?${key}=${encodeURIComponent(text)}${server ? `&server=${server}` : ''}`)
     try {
       const done = await finish(req.query)
       if (done.login) return go('notice', `Linked GitHub @${done.login}. GitHub mentions and review requests ping you in Discord now.`)
       const guild = ctx.client?.guilds.cache.get(done.entry.guild)
       if (!guild || !licensed(guild.id)) return go('error', 'The bot isn\'t in that server anymore, or its license ran out.')
       const feed = await linkInstallation(done.entry, done.installation)
-      go('notice', `Connected GitHub @${feed.login} to ${guild.name}. ${feed.repos.length ? `Watching ${feed.repos.join(', ')}.` : 'Pick your repos with /github repo add or here.'}`)
+      go('notice', `Connected GitHub @${feed.login} to ${guild.name}. ${feed.repos.length ? `Watching ${feed.repos.join(', ')}.` : 'Pick your repos with /github repo add or here.'}`, guild.id)
     } catch (err) {
       go('error', err.message)
     }
@@ -285,13 +293,30 @@ export function startPanel() {
     home: ctx.client?.guilds?.cache.get(homeGuild)?.name ?? null,
     homeId: homeGuild,
     icon: iconOf(ctx.client?.guilds?.cache.get(homeGuild)),
-    name: req.session?.name ?? null
+    name: req.session?.name ?? null,
+    discord: !!req.session,
+    canClaim: !!req.session && canClaim(req.session.userId),
+    license: req.session ? spareLicense(req.session.userId) : null
   }))
 
   app.get('/api/servers', ready, async (req, res) => {
-    const ids = (req.admin ? [...ctx.client.guilds.cache.keys()] : req.session.guilds).filter(id => id !== homeGuild)
-    const guilds = (await Promise.all(ids.map(id => managedGuild(req, id)))).filter(Boolean)
-    res.json(guilds.map(guild => ({ id: guild.id, name: guild.name, icon: iconOf(guild) })).sort((a, b) => a.name.localeCompare(b.name)))
+    const mine = req.session?.guilds ?? []
+    const ids = (req.admin ? [...ctx.client.guilds.cache.keys()].filter(id => licensed(id) || mine.includes(id)) : mine).filter(id => id !== homeGuild)
+    const guilds = (await Promise.all(ids.map(id => ownGuild(req, id)))).filter(Boolean)
+    res.json(guilds.map(guild => ({ id: guild.id, name: guild.name, icon: iconOf(guild), licensed: licensed(guild.id), ends: until(guild.id) })).sort((a, b) => a.name.localeCompare(b.name)))
+  })
+
+  app.post('/api/claim', ready, express.json(), async (req, res) => {
+    if (!req.session) return res.status(403).json({ error: 'Log in with Discord to claim a license.' })
+    const { key, server } = req.body ?? {}
+    if (typeof key !== 'string' || !key.trim()) return res.status(400).json({ error: 'Paste your license key first.' })
+    if (server && !await ownGuild(req, server)) return res.status(403).json({ error: 'You need Manage Server in a server the bot is in.' })
+    try {
+      claimKey(key, req.session.userId, server || undefined)
+    } catch (err) {
+      return res.status(400).json({ error: err.message })
+    }
+    res.json({})
   })
 
   app.get('/api/config', configAccess, (req, res) => res.set('x-config-version', configVersion()).json(config))

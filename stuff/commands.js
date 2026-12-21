@@ -147,9 +147,9 @@ function feed(interaction) {
 }
 
 function invite(interaction) {
-  const url = inviteUrl(interaction.client.application.id)
+  const url = process.env.PANEL_PASSWORD ? `${panelUrl}/invite` : inviteUrl(interaction.client.application.id)
   return {
-    content: 'Add the bot to your server, then get a license key from the bot owners and run `/license redeem` there. After that, run `/track` with the link of your repo in the channel you want its updates in. Everything else is under `/github` and on the panel.',
+    content: 'Add the bot to your server, then claim your license key on the panel or with `/license redeem`. The panel walks you through the rest, or run `/track` with the link of your repo in the channel you want its updates in. Everything else is under `/github`.',
     components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Add to server').setURL(url),
       new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Open the panel').setURL(panelUrl)
